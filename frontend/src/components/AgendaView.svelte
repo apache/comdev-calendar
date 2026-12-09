@@ -28,7 +28,7 @@
     if (event.all_day) return [];
     return compareZones.map((other) => ({
       key: other,
-      text: `${formatTime(eventStart(event, other))} ${shortZoneLabel(other)}`,
+      text: `${formatTime(eventStart(event, other))} ${shortZoneLabel(other, new Date(event.start))}`,
     }));
   }
 </script>
