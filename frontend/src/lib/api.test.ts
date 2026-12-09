@@ -78,6 +78,9 @@ describe("request handling", () => {
       url: "",
       project: null,
       timezone: "UTC",
+      repeat: "none",
+      repeat_interval: 1,
+      repeat_until: null,
     });
     const [, init] = fetchMock.mock.calls[1];
     expect(init.method).toBe("POST");
@@ -225,5 +228,8 @@ function draft() {
     url: "",
     project: "httpd",
     timezone: "UTC",
+    repeat: "none" as const,
+    repeat_interval: 1,
+    repeat_until: null,
   };
 }

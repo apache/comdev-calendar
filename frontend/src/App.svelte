@@ -288,10 +288,12 @@
     dialogError = null;
     try {
       const saved = selected ? await api.update(selected.id, next) : await api.create(next);
-      events = [...events.filter((event) => event.id !== saved.id), saved];
       selected = saved;
       draft = null;
       pushShortlink(saved);
+      // A repeating event shows up many times, so reload the window rather
+      // than splicing the saved event in.
+      await loadEvents(fromWall(range.start, zone), fromWall(range.end, zone));
     } catch (error) {
       dialogError = error instanceof ApiError ? error.message : String(error);
     } finally {

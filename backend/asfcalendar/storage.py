@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS events (
     url         TEXT    NOT NULL DEFAULT '',
     project     TEXT,
     timezone    TEXT    NOT NULL DEFAULT 'UTC',
+    repeat          TEXT    NOT NULL DEFAULT 'none',
+    repeat_interval INTEGER NOT NULL DEFAULT 1,
+    repeat_until    INTEGER,
     owner       TEXT    NOT NULL,
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
@@ -46,6 +49,9 @@ CREATE INDEX IF NOT EXISTS events_owner_idx ON events (owner);
 # Columns added after the initial schema, applied by Storage._migrate().
 ADDED_COLUMNS: list[tuple[str, str]] = [
     ("timezone", "timezone TEXT NOT NULL DEFAULT 'UTC'"),
+    ("repeat", "repeat TEXT NOT NULL DEFAULT 'none'"),
+    ("repeat_interval", "repeat_interval INTEGER NOT NULL DEFAULT 1"),
+    ("repeat_until", "repeat_until INTEGER"),
 ]
 
 MAX_LIMIT = 2000
@@ -78,6 +84,9 @@ def _row_to_event(row: aiosqlite.Row) -> Event:
         owner=str(row["owner"]),
         created_at=int(row["created_at"]),
         updated_at=int(row["updated_at"]),
+        repeat=row["repeat"],
+        repeat_interval=int(row["repeat_interval"]),
+        repeat_until=None if row["repeat_until"] is None else int(row["repeat_until"]),
     )
 
 
@@ -178,8 +187,9 @@ class Storage:
                     """
                     INSERT INTO events (shortlink, title, category, visibility, starts_at, ends_at,
                                         all_day, description, location, url, project, timezone,
+                                        repeat, repeat_interval, repeat_until,
                                         owner, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         token,
@@ -194,6 +204,9 @@ class Storage:
                         data.url,
                         data.project,
                         data.timezone,
+                        data.repeat,
+                        data.repeat_interval,
+                        data.repeat_until,
                         owner,
                         stamp,
                         stamp,
@@ -253,7 +266,8 @@ class Storage:
             """
             UPDATE events
                SET title = ?, category = ?, visibility = ?, starts_at = ?, ends_at = ?, all_day = ?,
-                   description = ?, location = ?, url = ?, project = ?, timezone = ?, updated_at = ?
+                   description = ?, location = ?, url = ?, project = ?, timezone = ?,
+                   repeat = ?, repeat_interval = ?, repeat_until = ?, updated_at = ?
              WHERE id = ?
             """,
             (
@@ -268,6 +282,9 @@ class Storage:
                 data.url,
                 data.project,
                 data.timezone,
+                data.repeat,
+                data.repeat_interval,
+                data.repeat_until,
                 stamp,
                 event_id,
             ),
@@ -300,14 +317,17 @@ class Storage:
         """Lists events the session may see, narrowed by the given filters.
 
         ``start``/``end`` select events that overlap the half-open window
-        [start, end), which is what a calendar grid wants.
+        [start, end), which is what a calendar grid wants. A repeating event
+        matches when any of its occurrences might: it must have begun before the
+        window closes and not have been cut off before the window opens. The
+        caller works out which occurrences actually fall inside.
         """
         where, params = visibility_sql(session)
         clauses = [where]
 
         if start is not None:
-            clauses.append("ends_at > ?")
-            params.append(int(start))
+            clauses.append("(ends_at > ? OR (repeat != 'none' AND (repeat_until IS NULL OR repeat_until >= ?)))")
+            params.extend([int(start), int(start)])
         if end is not None:
             clauses.append("starts_at < ?")
             params.append(int(end))

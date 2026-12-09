@@ -50,7 +50,7 @@
           >
             <span class="num">{day.getDate()}</span>
             <span class="dots">
-              {#each dots as event (event.id)}
+              {#each dots as event (event.key)}
                 <i style="--hue: {eventHue(event)}"></i>
               {/each}
             </span>

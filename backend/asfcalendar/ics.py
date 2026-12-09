@@ -7,6 +7,7 @@ to Thunderbird / Google Calendar / Apple Calendar.
 from __future__ import annotations
 
 import datetime
+import zoneinfo
 from collections.abc import Iterable
 
 from .models import Event
@@ -21,6 +22,22 @@ def _stamp(epoch: int) -> str:
 
 def _date(epoch: int) -> str:
     return datetime.datetime.fromtimestamp(epoch, tz=datetime.UTC).strftime("%Y%m%d")
+
+
+def _local(epoch: int, zone: str) -> str:
+    moment = datetime.datetime.fromtimestamp(epoch, tz=zoneinfo.ZoneInfo(zone))
+    return moment.strftime("%Y%m%dT%H%M%S")
+
+
+def _rrule(event: Event) -> str:
+    parts = [f"FREQ={event.repeat.upper()}"]
+    if event.repeat_interval > 1:
+        parts.append(f"INTERVAL={event.repeat_interval}")
+    if event.repeat_until is not None:
+        # UNTIL has to match the type of DTSTART: a date for all-day events,
+        # otherwise a UTC instant.
+        parts.append(f"UNTIL={_date(event.repeat_until) if event.all_day else _stamp(event.repeat_until)}")
+    return "RRULE:" + ";".join(parts)
 
 
 def escape(text: str) -> str:
@@ -62,13 +79,22 @@ def event_lines(event: Event, shortlink_url: str | None = None) -> list[str]:
         f"DTSTAMP:{_stamp(event.updated_at)}",
         f"SUMMARY:{escape(event.title)}",
     ]
+    recurring = event.repeat != "none"
     if event.all_day:
         # DTEND is exclusive for all-day events.
         lines.append(f"DTSTART;VALUE=DATE:{_date(event.start)}")
         lines.append(f"DTEND;VALUE=DATE:{_date(event.end)}")
+    elif recurring and event.timezone != "UTC":
+        # A repeating meeting keeps its wall-clock time through daylight-saving
+        # changes, which a fixed UTC start cannot express.
+        lines.append(f"DTSTART;TZID={event.timezone}:{_local(event.start, event.timezone)}")
+        lines.append(f"DTEND;TZID={event.timezone}:{_local(event.end, event.timezone)}")
     else:
         lines.append(f"DTSTART:{_stamp(event.start)}")
         lines.append(f"DTEND:{_stamp(event.end)}")
+
+    if recurring:
+        lines.append(_rrule(event))
 
     description = event.description
     if shortlink_url:

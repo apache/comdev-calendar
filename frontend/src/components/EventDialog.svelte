@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { CalendarEvent, Calendars, Category, EventDraft, Visibility } from "../lib/types";
+  import type { CalendarEvent, Calendars, Category, EventDraft, Repeat, Visibility } from "../lib/types";
   import { formatDate, formatTime, fromDayKey, toDateInput, toISO, toLocalInput } from "../lib/dates";
-  import { calendarLabel, categoryLabel, eventEnd, eventHue, eventStart } from "../lib/events";
+  import { calendarLabel, categoryLabel, eventEnd, eventHue, eventStart, repeatLabel } from "../lib/events";
   import type { DisplayZone } from "../lib/timezone";
   import {
     describeDisplayZone,
@@ -107,6 +107,10 @@
 
   function keydown(keyEvent: KeyboardEvent) {
     if (keyEvent.key === "Escape") onclose();
+  }
+
+  function repeatUnit(repeat: Repeat): string {
+    return { none: "", daily: "day", weekly: "week", monthly: "month" }[repeat];
   }
 
   function copyShortlink() {
@@ -357,6 +361,39 @@
           </label>
         </div>
 
+        <div class="pair">
+          <label class="row">
+            <span>Repeats</span>
+            <select bind:value={form.repeat}>
+              <option value="none">Does not repeat</option>
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+              <option value="monthly">Monthly</option>
+            </select>
+          </label>
+
+          {#if form.repeat !== "none"}
+            <label class="row">
+              <span>Every</span>
+              <input
+                type="number"
+                min="1"
+                max="99"
+                bind:value={form.repeat_interval}
+                required
+                aria-label="Repeat every this many {repeatUnit(form.repeat)}s"
+              />
+              <small class="hint muted">{repeatUnit(form.repeat)}(s)</small>
+            </label>
+
+            <label class="row">
+              <span>Until</span>
+              <input type="date" bind:value={form.repeat_until} />
+              <small class="hint muted">Leave empty to repeat for ever.</small>
+            </label>
+          {/if}
+        </div>
+
         <label class="row">
           <span>Location</span>
           <input bind:value={form.location} maxlength="300" placeholder="Room, city or a meeting link" />
@@ -395,6 +432,10 @@
           {whenLabel(event)}
           <span class="zonehint muted">{event.all_day ? "" : describeDisplayZone(zone)}</span>
         </p>
+
+        {#if event.repeat !== "none"}
+          <p class="repeats">{repeatLabel(event)}</p>
+        {/if}
 
         {#if otherReadings.length > 0}
           <ul class="clocks">

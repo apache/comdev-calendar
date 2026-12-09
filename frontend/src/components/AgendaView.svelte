@@ -45,7 +45,7 @@
         {formatDate(section.date)}
       </h3>
       <ul>
-        {#each section.events as event (event.id)}
+        {#each section.events as event (event.key)}
           <li>
             <button
               type="button"

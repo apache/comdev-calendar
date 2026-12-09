@@ -27,10 +27,12 @@ from .models import (
     DEFAULT_TIMEZONE,
     MAX_DESCRIPTION_LENGTH,
     MAX_LOCATION_LENGTH,
+    MAX_REPEAT_INTERVAL,
     MAX_TIMEZONE_LENGTH,
     MAX_TITLE_LENGTH,
     MAX_URL_LENGTH,
     PROJECT_RE,
+    REPEATS,
     VISIBILITIES,
     Event,
 )
@@ -62,6 +64,14 @@ UTC days with an exclusive end, the way iCalendar treats a date-only event.
 Who may see and change what is decided by the calendar an event belongs to; the
 project README has the full table.
 """
+
+
+REPEAT_TEXT = (
+    "How often the event repeats: `none`, `daily`, `weekly` (the same weekday) or `monthly` (the same "
+    "day of the month; months without that day are skipped). The calendar keeps the organiser's "
+    "wall-clock time across daylight-saving changes. `GET /events` with both `start` and `end` lists "
+    "each occurrence in the window as its own entry."
+)
 
 
 def openapi_path(rule: str) -> str:
@@ -138,7 +148,7 @@ def _schemas() -> dict[str, Any]:
         "Event": {
             "type": "object",
             "description": "An event as stored.",
-            "required": [field.name for field in dataclasses.fields(Event)] + ["shortlink_url"],
+            "required": [field.name for field in dataclasses.fields(Event)] + ["shortlink_url", "key"],
             "properties": {
                 "id": {"type": "integer", "readOnly": True, "examples": [42]},
                 "shortlink": {
@@ -204,6 +214,46 @@ def _schemas() -> dict[str, Any]:
                 },
                 "created_at": {**timestamp, "readOnly": True},
                 "updated_at": {**timestamp, "readOnly": True},
+                "key": {
+                    "type": "string",
+                    "readOnly": True,
+                    "description": (
+                        "Unique within a listing. The id for a one-off event, or `id@start` for one "
+                        "occurrence of a repeating event."
+                    ),
+                    "examples": ["42", "42@1783692000"],
+                },
+                "repeat": {"type": "string", "enum": list(REPEATS), "default": "none", "description": REPEAT_TEXT},
+                "repeat_interval": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_REPEAT_INTERVAL,
+                    "default": 1,
+                    "description": "Repeat every this many days, weeks or months.",
+                },
+                "repeat_until": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "description": (
+                        "The last moment an occurrence may start. Null repeats for ever. On the way in, a "
+                        "bare date such as `2026-12-31` means the end of that day in the event's timezone."
+                    ),
+                },
+                "series_start": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "readOnly": True,
+                    "description": (
+                        "On an occurrence listed from a repeating event, when the first occurrence starts "
+                        "(`start` is this occurrence). Null otherwise."
+                    ),
+                },
+                "series_end": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "readOnly": True,
+                    "description": "On an occurrence, when the first occurrence ends. Null otherwise.",
+                },
             },
         },
         "EventInput": {
@@ -225,6 +275,14 @@ def _schemas() -> dict[str, Any]:
                 "url": {"type": "string", "maxLength": MAX_URL_LENGTH},
                 "project": {"type": ["string", "null"], "pattern": PROJECT_RE.pattern},
                 "timezone": {"type": "string", "default": DEFAULT_TIMEZONE},
+                "repeat": {"type": "string", "enum": list(REPEATS), "default": "none", "description": REPEAT_TEXT},
+                "repeat_interval": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_REPEAT_INTERVAL,
+                    "default": 1,
+                },
+                "repeat_until": {**timestamp, "description": "Optional. A bare date means the end of that day."},
             },
         },
         "EventEnvelope": {
@@ -376,7 +434,10 @@ def _list_parameters() -> list[dict[str, Any]]:
         {
             "name": "start",
             "in": "query",
-            "description": "Only events overlapping [start, end). ISO 8601 or epoch seconds.",
+            "description": (
+                "Only events overlapping [start, end). ISO 8601 or epoch seconds. With both start and end, "
+                "a repeating event is listed once per occurrence in the window."
+            ),
             "schema": {"type": "string"},
             "example": "2026-07-01T00:00:00Z",
         },

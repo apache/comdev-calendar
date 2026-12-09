@@ -45,6 +45,7 @@ access rules are built on. The frontend is Svelte 5 built with Vite.
 - [Serving from a sub-directory](#serving-from-a-sub-directory)
 - [Embedding the agenda elsewhere](#embedding-the-agenda-elsewhere)
 - [Timezones](#timezones)
+- [Repeating events](#repeating-events)
 - [Importing an iCalendar file](#importing-an-icalendar-file)
 - [The API](#the-api)
 - [API documentation](#api-documentation)
@@ -568,6 +569,45 @@ whichever clock is on display. Offsets for named zones come from
 `Intl.DateTimeFormat`, so daylight saving is handled by the browser's own tz
 data rather than by us.
 
+## Repeating events
+
+An event can repeat every day, week or month, or every few of them, for example
+a roundtable every second Tuesday. Set `repeat` to `daily`, `weekly` or
+`monthly`, `repeat_interval` to the gap (1 to 99, default 1) and, optionally,
+`repeat_until` to stop. A bare date such as `2026-12-31` ends the series at the
+close of that day in the event's timezone. Without `repeat_until` the series
+has no end.
+
+```json
+{"title": "Community roundtable", "category": "foundation",
+ "start": "2026-03-03T15:00:00", "timezone": "Europe/Berlin",
+ "repeat": "weekly", "repeat_interval": 2, "repeat_until": "2026-12-31"}
+```
+
+How it behaves:
+
+- One row is stored per series. Occurrences are worked out when a window is
+  requested, so nothing is written for dates nobody looks at.
+- `GET /api/events` with both `start` and `end` lists each occurrence in the
+  window as its own entry. Every occurrence has the series' `id`, a unique
+  `key` (`id@start`), and `series_start` and `series_end`, the times of the
+  first occurrence. Without both parameters the series is listed once. A
+  window returns at most 1000 occurrences of any one series.
+- Weekly repeats fall on the weekday of the first occurrence. Monthly repeats
+  fall on the day of the month of the first occurrence, so a series that starts
+  on the 31st skips months with fewer days, as iCalendar's `FREQ=MONTHLY` does.
+  There is no "second Tuesday" rule.
+- Times keep the clock reading in the event's timezone through daylight-saving
+  changes. A 15:00 Berlin meeting is 15:00 Berlin time in winter and summer,
+  and so a different UTC time. All-day events repeat on whole UTC days.
+- Editing or deleting a repeating event changes the whole series. There are
+  no single-occurrence exceptions.
+- The iCalendar export carries the series as one `VEVENT` with an `RRULE`, and
+  the calendar client expands it. A repeating event in a zone other than UTC is
+  exported with a `TZID` start so the client keeps the clock reading too.
+  `VTIMEZONE` definitions are not included.
+- Importing a file still turns a repeating event into a single occurrence.
+
 ## Importing an iCalendar file
 
 A logged-in user can upload an `.ics` file and have every event in it added to
@@ -681,7 +721,7 @@ are client-side routes, so the backend answers them with the same SPA shell.
 
 | Parameter               | Meaning                                                        |
 | ----------------------- | -------------------------------------------------------------- |
-| `start`, `end`          | ISO 8601 or epoch seconds; returns events overlapping `[start, end)` |
+| `start`, `end`          | ISO 8601 or epoch seconds; returns events overlapping `[start, end)`, with [repeating events](#repeating-events) expanded when both are given |
 | `category`, `categories`| `personal`, `project` or `foundation`; repeat or comma-separate |
 | `project`, `projects`   | project names; repeat or comma-separate                        |
 | `visibility`            | `public` or `private`                                          |
@@ -829,6 +869,7 @@ backend/
     permissions.py   the access rules, as pure functions
     storage.py       SQLite, including the visibility SQL
     models.py        the Event type and payload validation
+    recurrence.py    expands a repeating event into occurrences
     ics.py           iCalendar output
     icsimport.py     reading an uploaded iCalendar file
     openapi.py       the OpenAPI description, built from the real constants
@@ -1109,8 +1150,9 @@ again.
 
 Worth being clear about, so nobody goes looking:
 
-- No recurring events. Every event is a single occurrence, and a repeating
-  event in an imported file arrives as one.
+- Only simple recurring events: daily, weekly or monthly with an interval. No
+  "second Tuesday" rules, no exceptions to a single occurrence, and a
+  repeating event in an imported file arrives as one occurrence.
 - No invitations, attendance or reminders. It is a calendar, not a scheduler.
 - No per-event access lists. Access follows the category and visibility, and
   nothing else.

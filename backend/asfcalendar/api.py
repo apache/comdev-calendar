@@ -16,7 +16,7 @@ import asfquart.session
 import quart
 import yaml
 
-from . import ics, icsimport, openapi
+from . import ics, icsimport, openapi, recurrence
 from .config import Config
 from .models import (
     CATEGORIES,
@@ -189,7 +189,7 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
 
     # ---- reading events ---------------------------------------------------
 
-    async def _query_events(session: SessionLike | None) -> list[Event]:
+    async def _query_events(session: SessionLike | None, *, expand: bool = False) -> list[Event]:
         args = quart.request.args
         sort = args.get("sort", DEFAULT_SORT)
         if sort not in SORT_COLUMNS:
@@ -202,10 +202,12 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
             owner = uid_of(session)
             if owner is None:
                 return []
-        return await store.query(
+        window_start = _time_arg(args, "start")
+        window_end = _time_arg(args, "end")
+        found = await store.query(
             session,
-            start=_time_arg(args, "start"),
-            end=_time_arg(args, "end"),
+            start=window_start,
+            end=window_end,
             categories=_multi(args, "category", "categories"),
             projects=_multi(args, "project", "projects"),
             visibility=visibility,
@@ -215,11 +217,18 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
             limit=_int_arg(args, "limit", MAX_LIMIT),
             offset=_int_arg(args, "offset", 0),
         )
+        # Occurrences can only be listed for a window with both ends. Without
+        # one, a repeating event comes back once, as itself.
+        if expand and window_start is not None and window_end is not None:
+            found = recurrence.expand(found, window_start, window_end)
+            if sort in ("start", "-start"):
+                found.sort(key=lambda event: (event.start, event.id), reverse=sort == "-start")
+        return found
 
     @api.route("/events")
     async def list_events() -> quart.Response:
         session = await current_session()
-        events = await _query_events(session)
+        events = await _query_events(session, expand=True)
         return _json({"events": dump_all(events, session), "count": len(events)})
 
     @api.route("/events.ics")

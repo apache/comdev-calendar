@@ -3,9 +3,9 @@
  */
 
 import type { CalendarEvent, Category } from "./types";
-import { dayKey, endOfDay, parseISO, startOfDay } from "./dates";
+import { dayKey, endOfDay, formatDate, parseISO, startOfDay } from "./dates";
 import type { DisplayZone } from "./timezone";
-import { toWall } from "./timezone";
+import { toWall, toWallInZone } from "./timezone";
 
 /**
  * The start of an event as a wall date in the display zone.
@@ -229,4 +229,22 @@ export function categoryLabel(category: Category): string {
     case "foundation":
       return "Foundation";
   }
+}
+
+const REPEAT_UNITS = { daily: "day", weekly: "week", monthly: "month" } as const;
+
+/** "Repeats every week", "Repeats every 2 months until Dec 31, 2026". Empty for a one-off. */
+export function repeatLabel(event: CalendarEvent): string {
+  if (event.repeat === "none") return "";
+  const unit = REPEAT_UNITS[event.repeat];
+  const every = event.repeat_interval > 1 ? `${event.repeat_interval} ${unit}s` : unit;
+  let label = `Repeats every ${every}`;
+  if (event.repeat_until) {
+    const until = parseISO(event.repeat_until);
+    const day = event.all_day
+      ? new Date(until.getUTCFullYear(), until.getUTCMonth(), until.getUTCDate())
+      : toWallInZone(until, event.timezone || "UTC");
+    label += ` until ${formatDate(day)}`;
+  }
+  return label;
 }

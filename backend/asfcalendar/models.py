@@ -16,9 +16,12 @@ from typing import Any, Final, Literal, get_args
 
 Category = Literal["personal", "project", "foundation"]
 Visibility = Literal["public", "private"]
+Repeat = Literal["none", "daily", "weekly", "monthly"]
 
 CATEGORIES: Final[tuple[str, ...]] = get_args(Category)
 VISIBILITIES: Final[tuple[str, ...]] = get_args(Visibility)
+REPEATS: Final[tuple[str, ...]] = get_args(Repeat)
+MAX_REPEAT_INTERVAL: Final = 99
 
 MAX_TITLE_LENGTH: Final = 200
 MAX_DESCRIPTION_LENGTH: Final = 20000
@@ -61,6 +64,12 @@ class EventInput:
     # are always stored in UTC; this records what the organiser meant, so the
     # UI can say "15:00 Europe/Berlin" alongside the viewer's own clock.
     timezone: str = DEFAULT_TIMEZONE
+    # Simple recurrence: every ``repeat_interval`` days, weeks or months, from
+    # ``start``, until ``repeat_until`` (an inclusive limit on when an
+    # occurrence may start) or for ever when that is None.
+    repeat: Repeat = "none"
+    repeat_interval: int = 1
+    repeat_until: int | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -83,6 +92,18 @@ class Event:
     owner: str
     created_at: int
     updated_at: int
+    repeat: Repeat = "none"
+    repeat_interval: int = 1
+    repeat_until: int | None = None
+    # Set only on an occurrence expanded from a repeating event: the start and
+    # end of the first occurrence, which is what editing the series changes.
+    series_start: int | None = None
+    series_end: int | None = None
+
+    @property
+    def key(self) -> str:
+        """Unique among the events in one listing, occurrences included."""
+        return str(self.id) if self.series_start is None else f"{self.id}@{self.start}"
 
     def to_json(self, shortlink_url: str | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -102,6 +123,12 @@ class Event:
             "owner": self.owner,
             "created_at": to_iso(self.created_at),
             "updated_at": to_iso(self.updated_at),
+            "key": self.key,
+            "repeat": self.repeat,
+            "repeat_interval": self.repeat_interval,
+            "repeat_until": None if self.repeat_until is None else to_iso(self.repeat_until),
+            "series_start": None if self.series_start is None else to_iso(self.series_start),
+            "series_end": None if self.series_end is None else to_iso(self.series_end),
         }
         if shortlink_url is not None:
             payload["shortlink_url"] = shortlink_url
@@ -190,6 +217,38 @@ def parse_timezone(value: Any, field: str = "timezone") -> str:
     return name
 
 
+def parse_repeat(payload: Mapping[str, Any], start: int, timezone: str) -> tuple[Repeat, int, int | None]:
+    """Validates the recurrence fields, returning (repeat, interval, until).
+
+    ``repeat_until`` may be a date ("2026-12-31"), which means the end of that
+    day in the event's timezone, or a full timestamp.
+    """
+    repeat = _choice(payload, "repeat", REPEATS, "none")
+    if repeat == "none":
+        return "none", 1, None
+
+    interval = payload.get("repeat_interval", 1)
+    if interval is None:
+        interval = 1
+    if isinstance(interval, bool) or not isinstance(interval, int) or not 1 <= interval <= MAX_REPEAT_INTERVAL:
+        raise ValidationError(
+            f"'repeat_interval' must be a whole number from 1 to {MAX_REPEAT_INTERVAL}", "repeat_interval"
+        )
+
+    until: int | None = None
+    raw = payload.get("repeat_until")
+    if raw not in (None, ""):
+        until = parse_timestamp(raw, "repeat_until", timezone)
+        if isinstance(raw, str) and _DATE_ONLY_RE.match(raw.strip()):
+            until += DAY_SECONDS - 1
+        if until < start:
+            raise ValidationError("'repeat_until' must not be before 'start'", "repeat_until")
+    return repeat, interval, until  # type: ignore[return-value]
+
+
+_DATE_ONLY_RE: Final = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def parse_event_payload(payload: Any) -> EventInput:
     """Validates a JSON body into an EventInput, or raises ValidationError."""
     if not isinstance(payload, Mapping):
@@ -248,6 +307,8 @@ def parse_event_payload(payload: Any) -> EventInput:
     elif project_raw:
         raise ValidationError(f"'project' may only be set on project events, not {category} events", "project")
 
+    repeat, repeat_interval, repeat_until = parse_repeat(payload, start, timezone)
+
     return EventInput(
         title=title,
         category=category,  # type: ignore[arg-type]
@@ -260,4 +321,7 @@ def parse_event_payload(payload: Any) -> EventInput:
         url=url,
         project=project,
         timezone=timezone,
+        repeat=repeat,
+        repeat_interval=repeat_interval,
+        repeat_until=repeat_until,
     )

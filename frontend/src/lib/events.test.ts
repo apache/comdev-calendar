@@ -10,6 +10,7 @@ import {
   durationMs,
   eventEnd,
   eventHue,
+  repeatLabel,
   eventStart,
   groupByDay,
   isMultiDay,
@@ -267,5 +268,21 @@ describe("labels and colours", () => {
     expect(eventHue(makeEvent({ category: "personal", project: null }))).toBe(265);
     expect(eventHue(makeEvent({ category: "foundation", project: null }))).toBe(0);
     expect(eventHue(makeEvent({ category: "project", project: "httpd" }))).toBe(projectHue("httpd"));
+  });
+});
+
+describe("repeatLabel", () => {
+  it("is empty for a one-off", () => {
+    expect(repeatLabel(makeEvent())).toBe("");
+  });
+
+  it("says how often", () => {
+    expect(repeatLabel(makeEvent({ repeat: "weekly" }))).toBe("Repeats every week");
+    expect(repeatLabel(makeEvent({ repeat: "monthly", repeat_interval: 2 }))).toBe("Repeats every 2 months");
+  });
+
+  it("says when it stops, in the event's own timezone", () => {
+    const event = makeEvent({ repeat: "daily", repeat_until: "2026-12-31T22:59:59Z", timezone: "Europe/Berlin" });
+    expect(repeatLabel(event)).toBe("Repeats every day until 31 December 2026");
   });
 });

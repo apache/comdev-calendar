@@ -51,7 +51,7 @@
         </button>
 
         <div class="events">
-          {#each dayEvents.slice(0, VISIBLE_PER_DAY) as event (event.id)}
+          {#each dayEvents.slice(0, VISIBLE_PER_DAY) as event (event.key)}
             <EventChip {event} {zone} {onselect} />
           {/each}
           {#if dayEvents.length > VISIBLE_PER_DAY}
