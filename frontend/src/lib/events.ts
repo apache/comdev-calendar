@@ -231,7 +231,7 @@ export function categoryLabel(category: Category): string {
   }
 }
 
-const REPEAT_UNITS = { daily: "day", weekly: "week", monthly: "month" } as const;
+const REPEAT_UNITS = { daily: "day", weekly: "week", monthly: "month", monthly_weekday: "month" } as const;
 
 /** "Repeats every week", "Repeats every 2 months until Dec 31, 2026". Empty for a one-off. */
 export function repeatLabel(event: CalendarEvent): string {
@@ -239,6 +239,9 @@ export function repeatLabel(event: CalendarEvent): string {
   const unit = REPEAT_UNITS[event.repeat];
   const every = event.repeat_interval > 1 ? `${event.repeat_interval} ${unit}s` : unit;
   let label = `Repeats every ${every}`;
+  if (event.repeat === "monthly_weekday") {
+    label += ` on the ${weekdayPlace(eventStart({ ...event, start: event.series_start ?? event.start }, event.timezone || "UTC"))}`;
+  }
   if (event.repeat_until) {
     const until = parseISO(event.repeat_until);
     const day = event.all_day
@@ -247,4 +250,13 @@ export function repeatLabel(event: CalendarEvent): string {
     label += ` until ${formatDate(day)}`;
   }
   return label;
+}
+
+const ORDINALS = ["first", "second", "third", "fourth"];
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** "second Tuesday", or "last Tuesday" for a fifth one, for a date read on the wall. */
+export function weekdayPlace(day: Date): string {
+  const ordinal = Math.floor((day.getDate() - 1) / 7);
+  return `${ordinal < 4 ? ORDINALS[ordinal] : "last"} ${WEEKDAYS[day.getDay()]}`;
 }

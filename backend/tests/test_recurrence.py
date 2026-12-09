@@ -146,6 +146,37 @@ class TestExpansion:
             "2026-05-31T10:00:00Z",
         ]
 
+    def test_second_tuesday_of_the_month(self) -> None:
+        start = epoch("2026-03-10T15:00:00")  # the 2nd Tuesday
+        event = make_event(repeat="monthly_weekday", start=start, end=start + HOUR)
+        assert starts(event, "2026-03-01T00:00:00", "2026-08-01T00:00:00") == [
+            "2026-03-10T15:00:00Z",
+            "2026-04-14T15:00:00Z",
+            "2026-05-12T15:00:00Z",
+            "2026-06-09T15:00:00Z",
+            "2026-07-14T15:00:00Z",
+        ]
+
+    def test_first_monday_every_third_month(self) -> None:
+        start = epoch("2026-03-02T15:00:00")
+        event = make_event(repeat="monthly_weekday", repeat_interval=3, start=start, end=start + HOUR)
+        assert starts(event, "2026-03-01T00:00:00", "2027-01-01T00:00:00") == [
+            "2026-03-02T15:00:00Z",
+            "2026-06-01T15:00:00Z",
+            "2026-09-07T15:00:00Z",
+            "2026-12-07T15:00:00Z",
+        ]
+
+    def test_a_fifth_weekday_means_the_last_one(self) -> None:
+        start = epoch("2026-03-31T15:00:00")  # the 5th Tuesday, and the last
+        event = make_event(repeat="monthly_weekday", start=start, end=start + HOUR)
+        assert starts(event, "2026-03-01T00:00:00", "2026-07-01T00:00:00") == [
+            "2026-03-31T15:00:00Z",
+            "2026-04-28T15:00:00Z",
+            "2026-05-26T15:00:00Z",
+            "2026-06-30T15:00:00Z",
+        ]
+
     def test_until_is_inclusive(self) -> None:
         event = make_event(repeat_until=epoch("2026-03-16T15:00:00"))
         assert starts(event, "2026-03-01T00:00:00", "2026-12-31T00:00:00") == [
@@ -294,6 +325,14 @@ class TestIcs:
     def test_rrule_with_an_interval(self) -> None:
         lines = ics.event_lines(make_event(repeat_interval=2))
         assert "RRULE:FREQ=WEEKLY;INTERVAL=2" in lines
+
+    def test_second_tuesday_rrule(self) -> None:
+        event = make_event(repeat="monthly_weekday", start=epoch("2026-03-10T15:00:00"))
+        assert "RRULE:FREQ=MONTHLY;BYDAY=2TU" in ics.event_lines(event)
+
+    def test_last_weekday_rrule(self) -> None:
+        event = make_event(repeat="monthly_weekday", start=epoch("2026-03-31T15:00:00"))
+        assert "RRULE:FREQ=MONTHLY;BYDAY=-1TU" in ics.event_lines(event)
 
     def test_no_rrule_for_a_one_off(self) -> None:
         assert not any(line.startswith("RRULE") for line in ics.event_lines(make_event(repeat="none")))

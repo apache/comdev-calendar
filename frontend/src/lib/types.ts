@@ -3,11 +3,11 @@
 export type Category = "personal" | "project" | "foundation";
 export type Visibility = "public" | "private";
 export type ViewName = "day" | "week" | "month" | "year" | "agenda";
-export type Repeat = "none" | "daily" | "weekly" | "monthly";
+export type Repeat = "none" | "daily" | "weekly" | "monthly" | "monthly_weekday";
 export type SortName = "start" | "-start" | "title" | "-title";
 
 export const CATEGORIES: readonly Category[] = ["personal", "project", "foundation"];
-export const REPEATS: readonly Repeat[] = ["none", "daily", "weekly", "monthly"];
+export const REPEATS: readonly Repeat[] = ["none", "daily", "weekly", "monthly", "monthly_weekday"];
 export const VIEWS: readonly ViewName[] = ["day", "week", "month", "year", "agenda"];
 
 export interface CalendarEvent {

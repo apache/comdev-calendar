@@ -67,8 +67,9 @@ project README has the full table.
 
 
 REPEAT_TEXT = (
-    "How often the event repeats: `none`, `daily`, `weekly` (the same weekday) or `monthly` (the same "
-    "day of the month; months without that day are skipped). The calendar keeps the organiser's "
+    "How often the event repeats: `none`, `daily`, `weekly` (the same weekday), `monthly` (the same "
+    "day of the month; months without that day are skipped) or `monthly_weekday` (the same place in "
+    "the month, such as the second Tuesday; a fifth weekday means the last). The calendar keeps the organiser's "
     "wall-clock time across daylight-saving changes. `GET /events` with both `start` and `end` lists "
     "each occurrence in the window as its own entry."
 )

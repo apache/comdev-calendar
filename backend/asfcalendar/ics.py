@@ -14,6 +14,7 @@ from .models import Event
 
 PRODID = "-//Apache Software Foundation//ASF Community Calendar//EN"
 LINE_LIMIT = 75
+WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
 
 def _stamp(epoch: int) -> str:
@@ -30,7 +31,14 @@ def _local(epoch: int, zone: str) -> str:
 
 
 def _rrule(event: Event) -> str:
-    parts = [f"FREQ={event.repeat.upper()}"]
+    if event.repeat == "monthly_weekday":
+        local = datetime.datetime.fromtimestamp(
+            event.start, tz=datetime.UTC if event.all_day else zoneinfo.ZoneInfo(event.timezone)
+        )
+        ordinal = (local.day - 1) // 7 + 1
+        parts = ["FREQ=MONTHLY", f"BYDAY={-1 if ordinal == 5 else ordinal}{WEEKDAYS[local.weekday()]}"]
+    else:
+        parts = [f"FREQ={event.repeat.upper()}"]
     if event.repeat_interval > 1:
         parts.append(f"INTERVAL={event.repeat_interval}")
     if event.repeat_until is not None:

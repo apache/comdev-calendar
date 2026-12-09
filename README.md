@@ -572,8 +572,8 @@ data rather than by us.
 ## Repeating events
 
 An event can repeat every day, week or month, or every few of them, for example
-a roundtable every second Tuesday. Set `repeat` to `daily`, `weekly` or
-`monthly`, `repeat_interval` to the gap (1 to 99, default 1) and, optionally,
+a roundtable every second Tuesday. Set `repeat` to `daily`, `weekly`,
+`monthly` or `monthly_weekday`, `repeat_interval` to the gap (1 to 99, default 1) and, optionally,
 `repeat_until` to stop. A bare date such as `2026-12-31` ends the series at the
 close of that day in the event's timezone. Without `repeat_until` the series
 has no end.
@@ -596,7 +596,10 @@ How it behaves:
 - Weekly repeats fall on the weekday of the first occurrence. Monthly repeats
   fall on the day of the month of the first occurrence, so a series that starts
   on the 31st skips months with fewer days, as iCalendar's `FREQ=MONTHLY` does.
-  There is no "second Tuesday" rule.
+- `monthly_weekday` repeats on the same place in the month: a series that
+  starts on the second Tuesday falls on the second Tuesday of every month. A
+  fifth weekday means the last one, so every month has an occurrence. It is
+  exported as `RRULE:FREQ=MONTHLY;BYDAY=2TU` (or `-1TU` for the last).
 - Times keep the clock reading in the event's timezone through daylight-saving
   changes. A 15:00 Berlin meeting is 15:00 Berlin time in winter and summer,
   and so a different UTC time. All-day events repeat on whole UTC days.
@@ -1150,8 +1153,8 @@ again.
 
 Worth being clear about, so nobody goes looking:
 
-- Only simple recurring events: daily, weekly or monthly with an interval. No
-  "second Tuesday" rules, no exceptions to a single occurrence, and a
+- Only simple recurring events: daily, weekly or monthly (by date or by
+  weekday) with an interval. No other rules, no exceptions to a single occurrence, and a
   repeating event in an imported file arrives as one occurrence.
 - No invitations, attendance or reminders. It is a calendar, not a scheduler.
 - No per-event access lists. Access follows the category and visibility, and

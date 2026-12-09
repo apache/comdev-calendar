@@ -236,7 +236,8 @@
           <strong>Repeats</strong> makes the event happen every day, week or month, or every few of
           them, until a date you choose or for ever. A weekly event falls on the same weekday, and a
           monthly one on the same day of the month, so a monthly event on the 31st skips months with
-          30 days. The time stays the same on the clock in the event's timezone through daylight
+          30 days. "Monthly, on the second Tuesday" (or whichever place the start date has) keeps the
+          weekday instead; a fifth weekday means the last one. The time stays the same on the clock in the event's timezone through daylight
           saving changes. Editing or deleting a repeating event changes every occurrence; there is
           no way to change one occurrence on its own.
         </li>

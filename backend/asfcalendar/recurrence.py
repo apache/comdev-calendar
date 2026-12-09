@@ -35,6 +35,23 @@ def _zone(event: Event) -> zoneinfo.ZoneInfo | datetime.tzinfo:
         return datetime.UTC
 
 
+def _nth_weekday(year: int, month: int, first: datetime.datetime) -> datetime.date:
+    """The same weekday, in the same place in the month, as ``first``.
+
+    A first occurrence on the 2nd Tuesday gives the 2nd Tuesday of every month.
+    One in the last seven days of a 31-day month (the 5th of its weekday) means
+    the last such weekday, so every month has one.
+    """
+    ordinal = (first.day - 1) // 7
+    weekday = first.weekday()
+    if ordinal < 4:
+        start = datetime.date(year, month, 1)
+        return start + datetime.timedelta(days=(weekday - start.weekday()) % 7 + 7 * ordinal)
+    following = datetime.date(year + month // 12, month % 12 + 1, 1)
+    last = following - datetime.timedelta(days=1)
+    return last - datetime.timedelta(days=(last.weekday() - weekday) % 7)
+
+
 def _nth_start(
     first: datetime.datetime, repeat: str, interval: int, n: int, zone: datetime.tzinfo
 ) -> datetime.datetime | None:
@@ -47,6 +64,9 @@ def _nth_start(
         day = first.date() + datetime.timedelta(days=n * interval)
     elif repeat == "weekly":
         day = first.date() + datetime.timedelta(weeks=n * interval)
+    elif repeat == "monthly_weekday":
+        months = first.year * 12 + (first.month - 1) + n * interval
+        day = _nth_weekday(months // 12, months % 12 + 1, first)
     else:
         months = first.year * 12 + (first.month - 1) + n * interval
         try:

@@ -11,6 +11,7 @@ import {
   eventEnd,
   eventHue,
   repeatLabel,
+  weekdayPlace,
   eventStart,
   groupByDay,
   isMultiDay,
@@ -284,5 +285,18 @@ describe("repeatLabel", () => {
   it("says when it stops, in the event's own timezone", () => {
     const event = makeEvent({ repeat: "daily", repeat_until: "2026-12-31T22:59:59Z", timezone: "Europe/Berlin" });
     expect(repeatLabel(event)).toBe("Repeats every day until 31 December 2026");
+  });
+});
+
+describe("weekday rules", () => {
+  it("names the place in the month", () => {
+    expect(weekdayPlace(new Date(2026, 2, 10))).toBe("second Tuesday");
+    expect(weekdayPlace(new Date(2026, 2, 3))).toBe("first Tuesday");
+    expect(weekdayPlace(new Date(2026, 2, 31))).toBe("last Tuesday");
+  });
+
+  it("is in the label", () => {
+    const event = makeEvent({ repeat: "monthly_weekday", start: "2026-03-10T09:00:00Z", end: "2026-03-10T10:00:00Z" });
+    expect(repeatLabel(event)).toBe("Repeats every month on the second Tuesday");
   });
 });

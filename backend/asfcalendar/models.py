@@ -16,7 +16,7 @@ from typing import Any, Final, Literal, get_args
 
 Category = Literal["personal", "project", "foundation"]
 Visibility = Literal["public", "private"]
-Repeat = Literal["none", "daily", "weekly", "monthly"]
+Repeat = Literal["none", "daily", "weekly", "monthly", "monthly_weekday"]
 
 CATEGORIES: Final[tuple[str, ...]] = get_args(Category)
 VISIBILITIES: Final[tuple[str, ...]] = get_args(Visibility)

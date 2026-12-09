@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { CalendarEvent, Calendars, Category, EventDraft, Repeat, Visibility } from "../lib/types";
   import { formatDate, formatTime, fromDayKey, toDateInput, toISO, toLocalInput } from "../lib/dates";
-  import { calendarLabel, categoryLabel, eventEnd, eventHue, eventStart, repeatLabel } from "../lib/events";
+  import { calendarLabel, categoryLabel, eventEnd, eventHue, eventStart, repeatLabel, weekdayPlace } from "../lib/events";
   import type { DisplayZone } from "../lib/timezone";
   import {
     describeDisplayZone,
@@ -109,8 +109,17 @@
     if (keyEvent.key === "Escape") onclose();
   }
 
+  /** "second Tuesday", worked out from the start time the form currently holds. */
+  let monthlyPlace = $derived.by((): string => {
+    if (!form) return "same weekday";
+    const day = form.all_day
+      ? new Date(new Date(form.start).getUTCFullYear(), new Date(form.start).getUTCMonth(), new Date(form.start).getUTCDate())
+      : toWallInZone(new Date(form.start), form.timezone);
+    return weekdayPlace(day);
+  });
+
   function repeatUnit(repeat: Repeat): string {
-    return { none: "", daily: "day", weekly: "week", monthly: "month" }[repeat];
+    return { none: "", daily: "day", weekly: "week", monthly: "month", monthly_weekday: "month" }[repeat];
   }
 
   function copyShortlink() {
@@ -368,7 +377,8 @@
               <option value="none">Does not repeat</option>
               <option value="daily">Daily</option>
               <option value="weekly">Weekly</option>
-              <option value="monthly">Monthly</option>
+              <option value="monthly">Monthly, on the same date</option>
+              <option value="monthly_weekday">Monthly, on the {monthlyPlace}</option>
             </select>
           </label>
 
