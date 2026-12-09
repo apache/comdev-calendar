@@ -202,6 +202,8 @@ class TestItMatchesTheRealApi:
             "updated_at",
             "series_start",
             "series_end",
+            "occurrence_start",
+            "modified",
         }
 
 

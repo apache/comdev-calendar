@@ -6,6 +6,7 @@ import {
   canEdit,
   defaultCategory,
   draftFromEvent,
+  draftFromOccurrence,
   newDraft,
 } from "./drafts";
 
@@ -188,5 +189,21 @@ describe("repeating events", () => {
     expect(draft.repeat).toBe("weekly");
     expect(draft.repeat_interval).toBe(2);
     expect(draft.repeat_until).toBe("2026-12-31");
+  });
+});
+
+describe("draftFromOccurrence", () => {
+  it("keeps the occurrence's own times and drops the repeat rule", () => {
+    const event = makeEvent({
+      repeat: "weekly",
+      start: "2026-03-24T09:00:00Z",
+      end: "2026-03-24T10:00:00Z",
+      series_start: "2026-03-10T09:00:00Z",
+      series_end: "2026-03-10T10:00:00Z",
+    });
+    const draft = draftFromOccurrence(event);
+    expect(draft.start).toBe("2026-03-24T09:00:00Z");
+    expect(draft.end).toBe("2026-03-24T10:00:00Z");
+    expect(draft.repeat).toBe("none");
   });
 });

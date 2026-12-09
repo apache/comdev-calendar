@@ -11,6 +11,23 @@
 
 import type { CalendarEvent, Calendars, EventDraft, SessionInfo } from "./types";
 import type { ImportPreview, ImportResult, ResolvedImportSettings } from "./importing";
+
+/** The fields of one occurrence that can differ from its series. */
+export interface OccurrenceChange {
+  title?: string;
+  start?: string;
+  end?: string;
+  description?: string;
+  location?: string;
+  url?: string;
+  cancelled?: boolean;
+}
+
+/** The path of one occurrence, named by when the series generated it. */
+function occurrencePath(event: CalendarEvent): string {
+  const when = Math.floor(new Date(event.occurrence_start ?? event.start).getTime() / 1000);
+  return `/events/${event.id}/occurrences/${when}`;
+}
 import { apiUrl } from "./base";
 
 export class ApiError extends Error {
@@ -131,6 +148,13 @@ export const api = {
     const body = await request<{ event: CalendarEvent }>("PUT", `/events/${id}`, draft);
     return body.event;
   },
+
+  /** Changes (or with `cancelled`, removes) one occurrence of a repeating event. */
+  changeOccurrence: (event: CalendarEvent, change: OccurrenceChange) =>
+    request<unknown>("PUT", occurrencePath(event), change),
+
+  /** Puts one occurrence back the way the series has it. */
+  resetOccurrence: (event: CalendarEvent) => request<unknown>("DELETE", occurrencePath(event)),
 
   remove: (id: number) => request<{ deleted: number }>("DELETE", `/events/${id}`),
 

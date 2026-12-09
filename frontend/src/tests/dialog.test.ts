@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 
 import EventDialog from "../components/EventDialog.svelte";
-import { draftFromEvent, newDraft } from "../lib/drafts";
+import { draftFromEvent, draftFromOccurrence, newDraft } from "../lib/drafts";
 import { makeCalendars, makeEvent } from "./factories";
 
 const noop = () => {};
@@ -337,5 +337,73 @@ describe("timezones in the details", () => {
     );
     // The suite runs in UTC, so "local" reads 13:00.
     expect(clocks(container)).toContain("Local - UTC 13:00 - 14:00");
+  });
+});
+
+describe("one occurrence of a repeating event", () => {
+  const occurrence = makeEvent({
+    title: "Roundtable",
+    repeat: "weekly",
+    start: "2026-03-09T15:00:00Z",
+    end: "2026-03-09T16:00:00Z",
+    series_start: "2026-03-02T15:00:00Z",
+    series_end: "2026-03-02T16:00:00Z",
+    occurrence_start: "2026-03-09T15:00:00Z",
+    key: "1@1773068400",
+  });
+
+  it("offers to edit this event or all of them", async () => {
+    const onedit = vi.fn();
+    render(EventDialog, { props: props({ event: occurrence, editable: true, onedit }) });
+    expect(screen.queryByText("Edit")).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByText("Edit this event"));
+    expect(onedit).toHaveBeenLastCalledWith("occurrence");
+    await fireEvent.click(screen.getByText("Edit all events"));
+    expect(onedit).toHaveBeenLastCalledWith("series");
+  });
+
+  it("offers a reset only for a changed occurrence", async () => {
+    const onreset = vi.fn();
+    const { unmount } = render(EventDialog, { props: props({ event: occurrence, editable: true, onreset }) });
+    expect(screen.queryByText("Reset to series")).not.toBeInTheDocument();
+    unmount();
+    render(EventDialog, { props: props({ event: { ...occurrence, modified: true }, editable: true, onreset }) });
+    await fireEvent.click(screen.getByText("Reset to series"));
+    expect(onreset).toHaveBeenCalledOnce();
+  });
+
+  it("a one-off event still has a plain Edit button", () => {
+    render(EventDialog, { props: props({ event: makeEvent(), editable: true }) });
+    expect(screen.getByText("Edit")).toBeInTheDocument();
+    expect(screen.queryByText("Edit this event")).not.toBeInTheDocument();
+  });
+
+  it("the form for one occurrence leaves out the series settings", async () => {
+    const ondelete = vi.fn();
+    render(EventDialog, {
+      props: props({
+        event: occurrence,
+        draft: draftFromOccurrence(occurrence),
+        editable: true,
+        scope: "occurrence",
+        ondelete,
+      }),
+    });
+    expect(screen.getByText("Edit this event")).toBeInTheDocument();
+    expect(screen.queryByText("Repeats")).not.toBeInTheDocument();
+    expect(screen.queryByText("Calendar")).not.toBeInTheDocument();
+    expect(screen.queryByText("All day")).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByText("Cancel this event"));
+    expect(ondelete).toHaveBeenCalledWith("occurrence");
+  });
+
+  it("the form for the series says so, and deleting it deletes all", async () => {
+    const ondelete = vi.fn();
+    render(EventDialog, {
+      props: props({ event: occurrence, draft: draftFromEvent(occurrence), editable: true, ondelete }),
+    });
+    expect(screen.getByText("Repeats")).toBeInTheDocument();
+    await fireEvent.click(screen.getByText("Delete all events"));
+    expect(ondelete).toHaveBeenCalledWith("series");
   });
 });

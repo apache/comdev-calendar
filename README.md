@@ -603,13 +603,51 @@ How it behaves:
 - Times keep the clock reading in the event's timezone through daylight-saving
   changes. A 15:00 Berlin meeting is 15:00 Berlin time in winter and summer,
   and so a different UTC time. All-day events repeat on whole UTC days.
-- Editing or deleting a repeating event changes the whole series. There are
-  no single-occurrence exceptions.
+- Editing or deleting a repeating event changes the whole series. To change
+  one occurrence, see [below](#changing-one-occurrence).
 - The iCalendar export carries the series as one `VEVENT` with an `RRULE`, and
   the calendar client expands it. A repeating event in a zone other than UTC is
   exported with a `TZID` start so the client keeps the clock reading too.
   `VTIMEZONE` definitions are not included.
 - Importing a file still turns a repeating event into a single occurrence.
+
+### Changing one occurrence
+
+One date in a series can be changed or cancelled without touching the rest.
+The changes are stored apart from the series, keyed by the start time the
+series' rule generated for that date (`occurrence_start` in the event list,
+which does not change when the occurrence is moved).
+
+```shell
+curl -X PUT .../api/events/42/occurrences/1783692000 \
+  -H 'Content-Type: application/json' -H 'X-No-Redirect: 1' -b cookies.txt \
+  -d '{"title": "Roundtable (extended)", "start": "2026-07-14T16:00:00Z"}'
+```
+
+- `PUT` (or `PATCH`) takes any of `title`, `start`, `end`, `description`,
+  `location` and `url`; a field left out stays as the series has it. Moving
+  with `start` alone keeps the length. `{"cancelled": true}` removes the
+  occurrence. Calendar, visibility, project, timezone and the repeat rule belong
+  to the series and cannot differ per occurrence.
+- `DELETE` on the same path puts the occurrence back as the series has it, and
+  restores it if it was cancelled.
+- The listing marks changed occurrences with `"modified": true`. A cancelled one
+  is simply absent.
+- Whoever may edit the series may change its occurrences. The path must name a
+  real occurrence of a repeating event, or the answer is a 404 (400 for an
+  event that does not repeat).
+- Changing the series' start, end, all-day flag, timezone or repeat rule
+  discards all of its occurrence changes, because they are pinned to the times
+  the old schedule generated. Changing only the title, location and so on keeps
+  them. Deleting the series deletes them.
+- An occurrence moved into a window from a date outside it is listed, except
+  when the series itself ended before the window opened.
+- In the iCalendar export a cancelled occurrence is an `EXDATE` and a changed
+  one is a second `VEVENT` with the same `UID` and a `RECURRENCE-ID`.
+- The web UI offers "Edit this event" and "Edit all events" on a repeating
+  event, "Cancel this event" in the single-occurrence form, and "Reset to
+  series" on a changed occurrence. There is no screen for bringing back a
+  cancelled occurrence; use `DELETE` on the path above.
 
 ## Importing an iCalendar file
 
@@ -1154,7 +1192,7 @@ again.
 Worth being clear about, so nobody goes looking:
 
 - Only simple recurring events: daily, weekly or monthly (by date or by
-  weekday) with an interval. No other rules, no exceptions to a single occurrence, and a
+  weekday) with an interval. No other rules, and a
   repeating event in an imported file arrives as one occurrence.
 - No invitations, attendance or reminders. It is a calendar, not a scheduler.
 - No per-event access lists. Access follows the category and visibility, and

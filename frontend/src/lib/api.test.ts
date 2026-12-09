@@ -233,3 +233,24 @@ function draft() {
     repeat_until: null,
   };
 }
+
+describe("single occurrences", () => {
+  const occurrence = makeEvent({ id: 7, occurrence_start: "2026-03-09T15:00:00Z", repeat: "weekly" });
+
+  it("addresses the occurrence by when the series generated it", async () => {
+    fetchMock.mockResolvedValue(respond({ occurrence: {} }));
+    await api.changeOccurrence(occurrence, { cancelled: true });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toContain("/api/events/7/occurrences/1773068400");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body)).toEqual({ cancelled: true });
+  });
+
+  it("resets with a DELETE", async () => {
+    fetchMock.mockResolvedValue(respond({ reset: 1773068400 }));
+    await api.resetOccurrence(occurrence);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toContain("/api/events/7/occurrences/1773068400");
+    expect(init.method).toBe("DELETE");
+  });
+});

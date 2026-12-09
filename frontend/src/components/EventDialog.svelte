@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CalendarEvent, Calendars, Category, EventDraft, Repeat, Visibility } from "../lib/types";
+  import type { CalendarEvent, Calendars, Category, EventDraft, Repeat, Scope, Visibility } from "../lib/types";
   import { formatDate, formatTime, fromDayKey, toDateInput, toISO, toLocalInput } from "../lib/dates";
   import { calendarLabel, categoryLabel, eventEnd, eventHue, eventStart, repeatLabel, weekdayPlace } from "../lib/events";
   import type { DisplayZone } from "../lib/timezone";
@@ -27,10 +27,13 @@
     zone?: DisplayZone;
     /** Extra clocks the viewer has asked to see alongside. */
     compareZones?: DisplayZone[];
+    /** What the open form changes: the whole series, or just this occurrence. */
+    scope?: Scope;
     onclose: () => void;
-    onedit: () => void;
+    onedit: (scope: Scope) => void;
     onsave: (draft: EventDraft) => void;
-    ondelete: () => void;
+    ondelete: (scope: Scope) => void;
+    onreset?: () => void;
   }
 
   let {
@@ -42,13 +45,18 @@
     editable,
     zone = "local",
     compareZones = [],
+    scope = "series",
     onclose,
     onedit,
     onsave,
     ondelete,
+    onreset = () => {},
   }: Props = $props();
 
   const ZONES = zoneList();
+
+  /** An occurrence of a repeating event, which can be changed on its own. */
+  let isOccurrence = $derived(event !== null && event.repeat !== "none" && event.occurrence_start !== null);
 
   /** A local, editable copy so typing does not mutate the parent's state. */
   let form = $state<EventDraft | null>(null);
@@ -263,13 +271,17 @@
 
     {#if form}
       <form onsubmit={submit}>
-        <h2>{event ? "Edit event" : "New event"}</h2>
+        <h2>{event ? (scope === "occurrence" ? "Edit this event" : "Edit event") : "New event"}</h2>
+        {#if scope === "occurrence"}
+          <p class="muted">Only this date changes. The rest of the series stays as it is.</p>
+        {/if}
 
         <label class="row">
           <span>Title</span>
           <input bind:value={form.title} required maxlength="200" placeholder="What is happening?" />
         </label>
 
+        {#if scope === "series"}
         <div class="pair">
           <label class="row">
             <span>Calendar</span>
@@ -330,6 +342,8 @@
           </label>
         {/if}
 
+        {/if}
+
         <div class="pair">
           <label class="row">
             <span>Starts</span>
@@ -370,6 +384,7 @@
           </label>
         </div>
 
+        {#if scope === "series"}
         <div class="pair">
           <label class="row">
             <span>Repeats</span>
@@ -403,6 +418,7 @@
             </label>
           {/if}
         </div>
+        {/if}
 
         <label class="row">
           <span>Location</span>
@@ -421,7 +437,9 @@
 
         <footer>
           {#if event}
-            <button type="button" class="btn danger" onclick={ondelete} disabled={saving}>Delete</button>
+            <button type="button" class="btn danger" onclick={() => ondelete(scope)} disabled={saving}>
+              {scope === "occurrence" ? "Cancel this event" : isOccurrence ? "Delete all events" : "Delete"}
+            </button>
           {/if}
           <span class="spacer"></span>
           <button type="button" class="btn" onclick={onclose} disabled={saving}>Cancel</button>
@@ -481,8 +499,14 @@
         <footer>
           <a class="btn" href={api.icsUrl(event.id)}>Download .ics</a>
           <span class="spacer"></span>
-          {#if editable}
-            <button type="button" class="btn" onclick={onedit}>Edit</button>
+          {#if editable && isOccurrence}
+            {#if event?.modified}
+              <button type="button" class="btn" onclick={onreset}>Reset to series</button>
+            {/if}
+            <button type="button" class="btn" onclick={() => onedit("occurrence")}>Edit this event</button>
+            <button type="button" class="btn" onclick={() => onedit("series")}>Edit all events</button>
+          {:else if editable}
+            <button type="button" class="btn" onclick={() => onedit("series")}>Edit</button>
           {/if}
           <button type="button" class="btn primary" onclick={onclose}>Close</button>
         </footer>

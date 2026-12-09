@@ -31,6 +31,8 @@ export function makeEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent
     repeat_until: null,
     series_start: null,
     series_end: null,
+    occurrence_start: null,
+    modified: false,
     ...overrides,
   };
 }

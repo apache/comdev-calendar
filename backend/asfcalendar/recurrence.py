@@ -15,9 +15,9 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import zoneinfo
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
-from .models import DAY_SECONDS, Event
+from .models import DAY_SECONDS, Event, OccurrenceException
 
 # A guard against a daily event asked about over a very wide window.
 MAX_OCCURRENCES_PER_EVENT = 1000
@@ -119,12 +119,75 @@ def occurrences(event: Event, window_start: int, window_end: int) -> Iterator[Ev
         if end <= window_start:
             continue
         produced += 1
-        yield dataclasses.replace(event, start=start, end=end, series_start=event.start, series_end=event.end)
+        yield dataclasses.replace(
+            event, start=start, end=end, series_start=event.start, series_end=event.end, occurrence_start=start
+        )
 
 
-def expand(events: list[Event], window_start: int, window_end: int) -> list[Event]:
-    """Replaces every repeating event with its occurrences in the window."""
+def _changed(occurrence: Event, change: OccurrenceException) -> Event:
+    return dataclasses.replace(
+        occurrence,
+        title=occurrence.title if change.title is None else change.title,
+        start=occurrence.start if change.start is None else change.start,
+        end=occurrence.end if change.end is None else change.end,
+        description=occurrence.description if change.description is None else change.description,
+        location=occurrence.location if change.location is None else change.location,
+        url=occurrence.url if change.url is None else change.url,
+        modified=True,
+    )
+
+
+def is_occurrence(event: Event, original_start: int) -> bool:
+    """Whether the series' rule generates an occurrence starting exactly then."""
+    return any(found.start == original_start for found in occurrences(event, original_start, original_start + 1))
+
+
+def expand(
+    events: list[Event],
+    window_start: int,
+    window_end: int,
+    exceptions: Mapping[int, Mapping[int, OccurrenceException]] | None = None,
+) -> list[Event]:
+    """Replaces every repeating event with its occurrences in the window.
+
+    ``exceptions`` holds the changes made to single occurrences, by event id
+    and then by the start time the rule generated. A cancelled occurrence is
+    left out, and a changed one is listed as changed, wherever it was moved to.
+    """
     expanded: list[Event] = []
     for event in events:
-        expanded.extend(occurrences(event, window_start, window_end))
+        if event.repeat == "none":
+            expanded.extend(occurrences(event, window_start, window_end))
+            continue
+        changes = exceptions.get(event.id, {}) if exceptions else {}
+        # An occurrence moved into the window may have been generated outside it,
+        # so those are looked at separately below.
+        seen: set[int] = set()
+        for occurrence in occurrences(event, window_start, window_end):
+            change = changes.get(occurrence.start)
+            if change is None:
+                expanded.append(occurrence)
+                continue
+            seen.add(occurrence.start)
+            if change.cancelled:
+                continue
+            moved = _changed(occurrence, change)
+            if moved.end > window_start and moved.start < window_end:
+                expanded.append(moved)
+        for original, change in changes.items():
+            if original in seen or change.cancelled or change.start is None or change.end is None:
+                continue
+            if event.repeat_until is not None and original > event.repeat_until:
+                continue
+            if change.end <= window_start or change.start >= window_end:
+                continue
+            base = dataclasses.replace(
+                event,
+                start=original,
+                end=original + (event.end - event.start),
+                series_start=event.start,
+                series_end=event.end,
+                occurrence_start=original,
+            )
+            expanded.append(_changed(base, change))
     return expanded

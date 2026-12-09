@@ -193,6 +193,8 @@ def test_event_to_json_shape() -> None:
         "repeat_until",
         "series_start",
         "series_end",
+        "occurrence_start",
+        "modified",
     }
     assert expected == set(as_json)
 

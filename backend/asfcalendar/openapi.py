@@ -249,6 +249,21 @@ def _schemas() -> dict[str, Any]:
                         "(`start` is this occurrence). Null otherwise."
                     ),
                 },
+                "occurrence_start": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "readOnly": True,
+                    "description": (
+                        "On an occurrence, when the series' rule generated it. This is what names it in "
+                        "`/events/{id}/occurrences/{occurrence_start}`, and it stays put if the occurrence "
+                        "is moved."
+                    ),
+                },
+                "modified": {
+                    "type": "boolean",
+                    "readOnly": True,
+                    "description": "True when somebody has changed this occurrence from the rest of the series.",
+                },
                 "series_end": {
                     **timestamp,
                     "type": ["string", "null"],
@@ -284,6 +299,24 @@ def _schemas() -> dict[str, Any]:
                     "default": 1,
                 },
                 "repeat_until": {**timestamp, "description": "Optional. A bare date means the end of that day."},
+            },
+        },
+        "OccurrenceChange": {
+            "type": "object",
+            "description": "What differs about one occurrence from its series. Null means as the series has it.",
+            "properties": {
+                "occurrence_start": {**timestamp, "readOnly": True},
+                "cancelled": {"type": "boolean", "default": False},
+                "title": {"type": ["string", "null"], "minLength": 1, "maxLength": MAX_TITLE_LENGTH},
+                "start": {**timestamp, "type": ["string", "null"]},
+                "end": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "description": "Defaults to the series' length after `start`.",
+                },
+                "description": {"type": ["string", "null"], "maxLength": MAX_DESCRIPTION_LENGTH},
+                "location": {"type": ["string", "null"], "maxLength": MAX_LOCATION_LENGTH},
+                "url": {"type": ["string", "null"], "maxLength": MAX_URL_LENGTH},
             },
         },
         "EventEnvelope": {
@@ -505,6 +538,18 @@ EVENT_ID = {
     "schema": {"type": "integer"},
 }
 
+OCCURRENCE_START = {
+    "name": "original_start",
+    "in": "path",
+    "required": True,
+    "description": (
+        "Epoch seconds of when the series' rule generated the occurrence: the `occurrence_start` of an "
+        "entry in the event list. It does not change when the occurrence is moved."
+    ),
+    "schema": {"type": "integer"},
+    "example": 1783692000,
+}
+
 TOKEN = {
     "name": "token",
     "in": "path",
@@ -665,6 +710,84 @@ def _paths() -> dict[str, Any]:
                     "401": unauthenticated,
                     "403": forbidden,
                     "404": missing,
+                },
+            },
+        },
+        "/api/events/{event_id}/occurrences/{original_start}": {
+            "put": {
+                "tags": ["Events"],
+                "summary": "Change or cancel one occurrence",
+                "description": (
+                    "For a repeating event. Changes one occurrence without touching the series: send any of "
+                    "`title`, `start`, `end`, `description`, `location` and `url`, or `cancelled: true` to "
+                    "remove it. Absent fields stay as the series has them. Needs the same access as "
+                    "editing the event. Editing the series' schedule later discards these changes."
+                ),
+                "parameters": [EVENT_ID, OCCURRENCE_START],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OccurrenceChange"}}},
+                },
+                "responses": {
+                    "200": {
+                        "description": "What is now recorded for the occurrence.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["occurrence"],
+                                    "properties": {"occurrence": {"$ref": "#/components/schemas/OccurrenceChange"}},
+                                }
+                            }
+                        },
+                    },
+                    **write_responses,
+                },
+            },
+            "patch": {
+                "tags": ["Events"],
+                "summary": "Change or cancel one occurrence",
+                "description": "Identical to PUT.",
+                "parameters": [EVENT_ID, OCCURRENCE_START],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OccurrenceChange"}}},
+                },
+                "responses": {
+                    "200": {
+                        "description": "What is now recorded for the occurrence.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["occurrence"],
+                                    "properties": {"occurrence": {"$ref": "#/components/schemas/OccurrenceChange"}},
+                                }
+                            }
+                        },
+                    },
+                    **write_responses,
+                },
+            },
+            "delete": {
+                "tags": ["Events"],
+                "summary": "Reset one occurrence",
+                "description": "Puts the occurrence back as the series has it, and restores it if it was cancelled.",
+                "parameters": [EVENT_ID, OCCURRENCE_START],
+                "responses": {
+                    "200": {
+                        "description": "Reset.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["reset"],
+                                    "properties": {"reset": {"type": "integer"}},
+                                }
+                            }
+                        },
+                    },
+                    **write_responses,
                 },
             },
         },

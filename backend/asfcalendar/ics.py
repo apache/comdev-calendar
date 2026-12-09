@@ -6,11 +6,12 @@ to Thunderbird / Google Calendar / Apple Calendar.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import zoneinfo
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 
-from .models import Event
+from .models import Event, OccurrenceException
 
 PRODID = "-//Apache Software Foundation//ASF Community Calendar//EN"
 LINE_LIMIT = 75
@@ -79,7 +80,57 @@ def fold(line: str) -> str:
     return "\r\n ".join(pieces)
 
 
-def event_lines(event: Event, shortlink_url: str | None = None) -> list[str]:
+def _instant(event: Event, epoch: int) -> str:
+    """The parameters and value of a date-time property, typed like the series' DTSTART."""
+    if event.all_day:
+        return f";VALUE=DATE:{_date(epoch)}"
+    if event.repeat != "none" and event.timezone != "UTC":
+        return f";TZID={event.timezone}:{_local(epoch, event.timezone)}"
+    return f":{_stamp(epoch)}"
+
+
+def _override(event: Event, change: OccurrenceException) -> Event:
+    return dataclasses.replace(
+        event,
+        title=event.title if change.title is None else change.title,
+        start=event.start if change.start is None else change.start,
+        end=event.end if change.end is None else change.end,
+        description=event.description if change.description is None else change.description,
+        location=event.location if change.location is None else change.location,
+        url=event.url if change.url is None else change.url,
+        repeat="none",
+        repeat_until=None,
+    )
+
+
+def event_lines(
+    event: Event,
+    shortlink_url: str | None = None,
+    exceptions: Sequence[OccurrenceException] = (),
+) -> list[str]:
+    """The VEVENT block for an event, followed by one for each changed occurrence.
+
+    A cancelled occurrence becomes an EXDATE on the series. A changed one is a
+    separate VEVENT with the series' UID and a RECURRENCE-ID naming the
+    occurrence it replaces.
+    """
+    lines = _series_lines(event, shortlink_url)
+    if event.repeat == "none":
+        return lines
+    for change in exceptions:
+        if change.cancelled:
+            # Slot the EXDATE in just before the end of the series' VEVENT.
+            lines.insert(lines.index("END:VEVENT"), f"EXDATE{_instant(event, change.original_start)}")
+    for change in exceptions:
+        if change.cancelled or not change.changes_anything:
+            continue
+        replacement = _series_lines(_override(event, change), shortlink_url)
+        replacement.insert(3, f"RECURRENCE-ID{_instant(event, change.original_start)}")
+        lines.extend(replacement)
+    return lines
+
+
+def _series_lines(event: Event, shortlink_url: str | None = None) -> list[str]:
     """The VEVENT block for a single event."""
     lines = [
         "BEGIN:VEVENT",
@@ -132,6 +183,7 @@ def render(
     events: Iterable[Event],
     name: str = "ASF Community Calendar",
     shortlinks: dict[int, str] | None = None,
+    exceptions: Mapping[int, Sequence[OccurrenceException]] | None = None,
 ) -> str:
     """Renders a full VCALENDAR document."""
     shortlinks = shortlinks or {}
@@ -144,6 +196,6 @@ def render(
         f"X-WR-CALNAME:{escape(name)}",
     ]
     for event in events:
-        lines.extend(event_lines(event, shortlinks.get(event.id)))
+        lines.extend(event_lines(event, shortlinks.get(event.id), (exceptions or {}).get(event.id, ())))
     lines.append("END:VCALENDAR")
     return "\r\n".join(fold(line) for line in lines) + "\r\n"

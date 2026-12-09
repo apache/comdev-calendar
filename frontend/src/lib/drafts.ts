@@ -91,6 +91,11 @@ export function draftFromEvent(event: CalendarEvent): EventDraft {
   };
 }
 
+/** A draft of this one occurrence, with its own times rather than the series'. */
+export function draftFromOccurrence(event: CalendarEvent): EventDraft {
+  return { ...draftFromEvent(event), start: event.start, end: event.end, repeat: "none", repeat_until: null };
+}
+
 /** Whether the signed-in user may edit or delete this event. */
 export function canEdit(event: CalendarEvent, calendars: Calendars | null): boolean {
   if (!calendars?.authenticated) return false;

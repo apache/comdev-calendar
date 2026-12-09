@@ -99,11 +99,16 @@ class Event:
     # end of the first occurrence, which is what editing the series changes.
     series_start: int | None = None
     series_end: int | None = None
+    # Also only on an occurrence: when the series' rule generated it, which is
+    # how it is addressed even after it has been moved, and whether somebody
+    # has changed it.
+    occurrence_start: int | None = None
+    modified: bool = False
 
     @property
     def key(self) -> str:
         """Unique among the events in one listing, occurrences included."""
-        return str(self.id) if self.series_start is None else f"{self.id}@{self.start}"
+        return str(self.id) if self.occurrence_start is None else f"{self.id}@{self.occurrence_start}"
 
     def to_json(self, shortlink_url: str | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -129,10 +134,37 @@ class Event:
             "repeat_until": None if self.repeat_until is None else to_iso(self.repeat_until),
             "series_start": None if self.series_start is None else to_iso(self.series_start),
             "series_end": None if self.series_end is None else to_iso(self.series_end),
+            "occurrence_start": None if self.occurrence_start is None else to_iso(self.occurrence_start),
+            "modified": self.modified,
         }
         if shortlink_url is not None:
             payload["shortlink_url"] = shortlink_url
         return payload
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class OccurrenceException:
+    """What has been changed about one occurrence of a repeating event.
+
+    ``original_start`` is when the series' rule generated the occurrence. A
+    field left as None is inherited from the series.
+    """
+
+    event_id: int
+    original_start: int
+    cancelled: bool = False
+    title: str | None = None
+    start: int | None = None
+    end: int | None = None
+    description: str | None = None
+    location: str | None = None
+    url: str | None = None
+
+    @property
+    def changes_anything(self) -> bool:
+        return self.cancelled or any(
+            value is not None for value in (self.title, self.start, self.end, self.description, self.location, self.url)
+        )
 
 
 def to_iso(epoch: int) -> str:
@@ -324,4 +356,66 @@ def parse_event_payload(payload: Any) -> EventInput:
         repeat=repeat,
         repeat_interval=repeat_interval,
         repeat_until=repeat_until,
+    )
+
+
+def parse_occurrence_payload(payload: Any, event: Event | EventInput, original_start: int) -> OccurrenceException:
+    """Validates the changes to one occurrence of ``event``.
+
+    Only what belongs to a single meeting can change: title, times,
+    description, location and link. The calendar, visibility, project and
+    schedule belong to the series. A field that is absent, or null, stays as
+    the series has it; ``{"cancelled": true}`` removes the occurrence.
+    """
+    if not isinstance(payload, Mapping):
+        raise ValidationError("Request body must be a JSON object")
+    event_id = event.id if isinstance(event, Event) else 0
+
+    cancelled = payload.get("cancelled", False)
+    if not isinstance(cancelled, bool):
+        raise ValidationError("'cancelled' must be a boolean", "cancelled")
+
+    def text(field: str, maximum: int, *, required: bool = False) -> str | None:
+        if payload.get(field) is None:
+            return None
+        return _text(payload, field, maximum=maximum, required=required)
+
+    title = text("title", MAX_TITLE_LENGTH, required=True)
+    description = text("description", MAX_DESCRIPTION_LENGTH)
+    location = text("location", MAX_LOCATION_LENGTH)
+    url = text("url", MAX_URL_LENGTH)
+    if url and not url.startswith(("http://", "https://")):
+        raise ValidationError("'url' must be an http(s) URL", "url")
+
+    start: int | None = None
+    end: int | None = None
+    duration = event.end - event.start
+    if payload.get("start") not in (None, ""):
+        start = parse_timestamp(payload["start"], "start", event.timezone)
+        if event.all_day:
+            start = day_bounds(start)[0]
+    if payload.get("end") not in (None, ""):
+        end = parse_timestamp(payload["end"], "end", event.timezone)
+        if event.all_day:
+            end = day_bounds(max(end - 1, start if start is not None else original_start))[1]
+    if start is not None and end is None:
+        end = start + duration  # moving an occurrence keeps its length
+    if end is not None and start is None:
+        start = original_start
+    if start is not None and end is not None:
+        if end <= start:
+            raise ValidationError("'end' must be after 'start'", "end")
+        if end - start > MAX_DURATION_SECONDS:
+            raise ValidationError("Events may not span more than a year", "end")
+
+    return OccurrenceException(
+        event_id=event_id,
+        original_start=original_start,
+        cancelled=cancelled,
+        title=title,
+        start=start,
+        end=end,
+        description=description,
+        location=location,
+        url=url,
     )

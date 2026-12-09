@@ -7,9 +7,10 @@ requests are fine for reads; anything that changes data goes through
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any, TypeVar, cast
+from typing import Any, NoReturn, TypeVar, cast
 
 import asfquart.auth
 import asfquart.session
@@ -22,9 +23,12 @@ from .models import (
     CATEGORIES,
     VISIBILITIES,
     Event,
+    OccurrenceException,
     ValidationError,
     parse_event_payload,
+    parse_occurrence_payload,
     parse_timestamp,
+    to_iso,
 )
 from .permissions import (
     PermissionDenied,
@@ -220,7 +224,12 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
         # Occurrences can only be listed for a window with both ends. Without
         # one, a repeating event comes back once, as itself.
         if expand and window_start is not None and window_end is not None:
-            found = recurrence.expand(found, window_start, window_end)
+            found = recurrence.expand(
+                found,
+                window_start,
+                window_end,
+                await store.exceptions_for(event.id for event in found if event.repeat != "none"),
+            )
             if sort in ("start", "-start"):
                 found.sort(key=lambda event: (event.start, event.id), reverse=sort == "-start")
         return found
@@ -231,6 +240,12 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
         events = await _query_events(session, expand=True)
         return _json({"events": dump_all(events, session), "count": len(events)})
 
+    async def _exception_lists(event_ids: Iterable[int]) -> dict[int, list[OccurrenceException]]:
+        found = await store.exceptions_for(event_ids)
+        return {
+            event_id: sorted(changes.values(), key=lambda c: c.original_start) for event_id, changes in found.items()
+        }
+
     @api.route("/events.ics")
     async def list_events_ics() -> quart.Response:
         session = await current_session()
@@ -239,6 +254,7 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
             events,
             name=cfg.app.title,
             shortlinks={event.id: shortlink_url(event) for event in events},
+            exceptions=await _exception_lists(event.id for event in events),
         )
         return quart.Response(body, content_type="text/calendar; charset=utf-8")
 
@@ -258,7 +274,12 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
         if event is None:
             return _error("No such event", 404)
         check_view(event, session)
-        body = ics.render([event], name=event.title, shortlinks={event.id: shortlink_url(event)})
+        body = ics.render(
+            [event],
+            name=event.title,
+            shortlinks={event.id: shortlink_url(event)},
+            exceptions=await _exception_lists([event.id]),
+        )
         return quart.Response(
             body,
             content_type="text/calendar; charset=utf-8",
@@ -388,7 +409,55 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
         updated = await store.update(event_id, payload)
         if updated is None:
             return _error("No such event", 404)
+        if _schedule_changed(existing, updated):
+            # Changes to single occurrences are pinned to the times the old
+            # schedule generated, so they mean nothing against a new one.
+            await store.clear_exceptions(event_id)
         return _json({"event": dump(updated)})
+
+    # ---- one occurrence of a repeating event --------------------------------
+    #
+    # An occurrence is named by the start time the series' rule generated, which
+    # is the `occurrence_start` of the entry in the event list. That stays the
+    # same when the occurrence is moved.
+
+    async def _occurrence_target(event_id: int, original_start: int) -> Event:
+        session = await current_session()
+        event = await store.get(event_id)
+        if event is None:
+            return _fail("No such event", 404)
+        check_write(event, session)
+        if event.repeat == "none":
+            return _fail("That event does not repeat", 400)
+        if not recurrence.is_occurrence(event, original_start):
+            return _fail("The event has no occurrence starting then", 404)
+        return event
+
+    @api.route("/events/<int:event_id>/occurrences/<int:original_start>", methods=["PUT", "PATCH"])
+    @require_session
+    async def change_occurrence(event_id: int, original_start: int) -> quart.Response:
+        """Changes, or with ``{"cancelled": true}`` removes, one occurrence."""
+        try:
+            event = await _occurrence_target(event_id, original_start)
+        except _Fail as failure:
+            return _error(failure.message, failure.status)
+        change = parse_occurrence_payload(await _body(), event, original_start)
+        change = dataclasses.replace(change, event_id=event_id)
+        if not change.changes_anything:
+            raise ValidationError("Nothing to change. Send the fields to change, or use DELETE to reset.")
+        await store.set_exception(change)
+        return _json({"occurrence": _exception_json(change)})
+
+    @api.route("/events/<int:event_id>/occurrences/<int:original_start>", methods=["DELETE"])
+    @require_session
+    async def reset_occurrence(event_id: int, original_start: int) -> quart.Response:
+        """Puts one occurrence back the way the series has it, restoring it if it was cancelled."""
+        try:
+            await _occurrence_target(event_id, original_start)
+        except _Fail as failure:
+            return _error(failure.message, failure.status)
+        await store.clear_exception(event_id, original_start)
+        return _json({"reset": original_start})
 
     @api.route("/events/<int:event_id>", methods=["DELETE"])
     @require_session
@@ -402,6 +471,38 @@ def create_blueprint(cfg: Config, store: Storage) -> quart.Blueprint:
         return _json({"deleted": event_id})
 
     return api
+
+
+class _Fail(Exception):
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def _fail(message: str, status: int) -> NoReturn:
+    raise _Fail(message, status)
+
+
+def _schedule_changed(before: Event, after: Event) -> bool:
+    keys = ("start", "end", "all_day", "timezone", "repeat", "repeat_interval")
+    return any(getattr(before, key) != getattr(after, key) for key in keys)
+
+
+def _exception_json(change: OccurrenceException) -> dict[str, Any]:
+    def iso(value: int | None) -> str | None:
+        return None if value is None else to_iso(value)
+
+    return {
+        "occurrence_start": to_iso(change.original_start),
+        "cancelled": change.cancelled,
+        "title": change.title,
+        "start": iso(change.start),
+        "end": iso(change.end),
+        "description": change.description,
+        "location": change.location,
+        "url": change.url,
+    }
 
 
 async def _body() -> Any:

@@ -16,7 +16,7 @@ from typing import Any
 import aiosqlite
 
 from . import shortlink
-from .models import Event, EventInput
+from .models import Event, EventInput, OccurrenceException
 from .permissions import SessionLike, committees_of, is_member, uid_of
 
 SCHEMA = """
@@ -44,6 +44,21 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_range_idx ON events (starts_at, ends_at);
 CREATE INDEX IF NOT EXISTS events_scope_idx ON events (category, visibility, project);
 CREATE INDEX IF NOT EXISTS events_owner_idx ON events (owner);
+
+-- Changes to single occurrences of a repeating event. A NULL column means
+-- "as the series has it".
+CREATE TABLE IF NOT EXISTS event_exceptions (
+    event_id       INTEGER NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+    original_start INTEGER NOT NULL,
+    cancelled      INTEGER NOT NULL DEFAULT 0,
+    title          TEXT,
+    starts_at      INTEGER,
+    ends_at        INTEGER,
+    description    TEXT,
+    location       TEXT,
+    url            TEXT,
+    PRIMARY KEY (event_id, original_start)
+);
 """
 
 # Columns added after the initial schema, applied by Storage._migrate().
@@ -293,6 +308,63 @@ class Storage:
         if cursor.rowcount == 0:
             return None
         return await self.get(event_id)
+
+    async def exceptions_for(self, event_ids: Iterable[int]) -> dict[int, dict[int, OccurrenceException]]:
+        """The changed occurrences of the given events, by event and original start."""
+        ids = sorted(set(event_ids))
+        found: dict[int, dict[int, OccurrenceException]] = {}
+        if not ids:
+            return found
+        sql = f"SELECT * FROM event_exceptions WHERE event_id IN ({', '.join('?' for _ in ids)})"
+        async with self.db.execute(sql, ids) as cursor:
+            rows = await cursor.fetchall()
+        for row in rows:
+            change = OccurrenceException(
+                event_id=int(row["event_id"]),
+                original_start=int(row["original_start"]),
+                cancelled=bool(row["cancelled"]),
+                title=row["title"],
+                start=row["starts_at"],
+                end=row["ends_at"],
+                description=row["description"],
+                location=row["location"],
+                url=row["url"],
+            )
+            found.setdefault(change.event_id, {})[change.original_start] = change
+        return found
+
+    async def set_exception(self, change: OccurrenceException) -> None:
+        """Records (replacing any earlier record of) a change to one occurrence."""
+        await self.db.execute(
+            """
+            INSERT OR REPLACE INTO event_exceptions
+                (event_id, original_start, cancelled, title, starts_at, ends_at, description, location, url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                change.event_id,
+                change.original_start,
+                int(change.cancelled),
+                change.title,
+                change.start,
+                change.end,
+                change.description,
+                change.location,
+                change.url,
+            ),
+        )
+        await self.db.commit()
+
+    async def clear_exception(self, event_id: int, original_start: int) -> bool:
+        cursor = await self.db.execute(
+            "DELETE FROM event_exceptions WHERE event_id = ? AND original_start = ?", (event_id, original_start)
+        )
+        await self.db.commit()
+        return bool(cursor.rowcount)
+
+    async def clear_exceptions(self, event_id: int) -> None:
+        await self.db.execute("DELETE FROM event_exceptions WHERE event_id = ?", (event_id,))
+        await self.db.commit()
 
     async def delete(self, event_id: int) -> bool:
         cursor = await self.db.execute("DELETE FROM events WHERE id = ?", (event_id,))

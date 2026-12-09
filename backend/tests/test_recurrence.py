@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from asfcalendar import ics, recurrence
-from asfcalendar.models import Event, ValidationError, parse_event_payload, to_iso
+from asfcalendar.models import Event, OccurrenceException, ValidationError, parse_event_payload, to_iso
 
 HOUR = 3600
 DAY = 86400
@@ -352,3 +352,224 @@ class TestIcs:
         start = epoch("2026-03-02T00:00:00")
         event = make_event(all_day=True, start=start, end=start + DAY, repeat_until=epoch("2026-04-01T00:00:00"))
         assert "RRULE:FREQ=WEEKLY;UNTIL=20260401" in ics.event_lines(event)
+
+
+class TestSingleOccurrences:
+    def change(self, original: str, **fields: Any) -> OccurrenceException:
+        return OccurrenceException(event_id=1, original_start=epoch(original), **fields)
+
+    def expand(self, event: Event, changes: list[OccurrenceException], start: str, end: str) -> list[Event]:
+        by_start = {change.original_start: change for change in changes}
+        return recurrence.expand([event], epoch(start), epoch(end), {event.id: by_start})
+
+    def test_a_cancelled_occurrence_is_left_out(self) -> None:
+        found = self.expand(
+            make_event(),
+            [self.change("2026-03-09T15:00:00", cancelled=True)],
+            "2026-03-01T00:00:00",
+            "2026-03-20T00:00:00",
+        )
+        assert [to_iso(e.start) for e in found] == ["2026-03-02T15:00:00Z", "2026-03-16T15:00:00Z"]
+
+    def test_a_changed_occurrence_is_marked_and_keeps_its_name(self) -> None:
+        change = self.change(
+            "2026-03-09T15:00:00",
+            title="Special",
+            start=epoch("2026-03-10T09:00:00"),
+            end=epoch("2026-03-10T11:00:00"),
+        )
+        found = self.expand(make_event(), [change], "2026-03-01T00:00:00", "2026-03-20T00:00:00")
+        moved = found[1]
+        assert (moved.title, moved.modified) == ("Special", True)
+        assert to_iso(moved.start) == "2026-03-10T09:00:00Z"
+        assert moved.occurrence_start == epoch("2026-03-09T15:00:00")
+        assert moved.key == f"1@{epoch('2026-03-09T15:00:00')}"
+        assert [e.modified for e in found] == [False, True, False]
+        # Fields left alone come from the series.
+        assert moved.location == ""
+
+    def test_an_occurrence_moved_out_of_the_window_goes_with_it(self) -> None:
+        change = self.change(
+            "2026-03-09T15:00:00", start=epoch("2026-04-20T09:00:00"), end=epoch("2026-04-20T10:00:00")
+        )
+        found = self.expand(make_event(), [change], "2026-03-01T00:00:00", "2026-03-20T00:00:00")
+        assert [to_iso(e.start) for e in found] == ["2026-03-02T15:00:00Z", "2026-03-16T15:00:00Z"]
+
+    def test_an_occurrence_moved_into_the_window_from_outside_it(self) -> None:
+        change = self.change(
+            "2026-03-09T15:00:00", start=epoch("2026-03-25T09:00:00"), end=epoch("2026-03-25T10:00:00")
+        )
+        found = self.expand(make_event(), [change], "2026-03-24T00:00:00", "2026-03-27T00:00:00")
+        assert [to_iso(e.start) for e in found] == ["2026-03-25T09:00:00Z"]
+        assert found[0].modified
+
+    def test_is_occurrence(self) -> None:
+        event = make_event()
+        assert recurrence.is_occurrence(event, epoch("2026-03-09T15:00:00"))
+        assert not recurrence.is_occurrence(event, epoch("2026-03-10T15:00:00"))
+        assert not recurrence.is_occurrence(event, epoch("2026-02-23T15:00:00"))
+
+
+class TestOccurrenceApi:
+    START = "2026-03-02T15:00:00Z"
+
+    async def series(self, client: Any, **fields: Any) -> Any:
+        body = {
+            "title": "Roundtable",
+            "category": "project",
+            "project": "httpd",
+            "start": self.START,
+            "repeat": "weekly",
+            "location": "Room 1",
+        }
+        body.update(fields)
+        response = await client.post("/api/events", json=body)
+        return (await response.get_json())["event"]
+
+    def url(self, event: Any, when: str) -> str:
+        return f"/api/events/{event['id']}/occurrences/{epoch(when.removesuffix('Z'))}"
+
+    async def listing(self, client: Any, end: str = "2026-03-22") -> list[Any]:
+        response = await client.get(f"/api/events?start=2026-03-01T00:00:00Z&end={end}T00:00:00Z")
+        events: list[Any] = (await response.get_json())["events"]
+        return events
+
+    async def test_change_one_occurrence(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        response = await client.put(
+            self.url(event, "2026-03-09T15:00:00Z"),
+            json={"title": "Roundtable (extra long)", "start": "2026-03-09T16:00:00Z", "end": "2026-03-09T18:00:00Z"},
+        )
+        assert response.status_code == 200, await response.get_data()
+        events = await self.listing(client)
+        assert [e["title"] for e in events] == ["Roundtable", "Roundtable (extra long)", "Roundtable"]
+        changed = events[1]
+        assert changed["modified"] is True
+        assert changed["start"] == "2026-03-09T16:00:00Z"
+        assert changed["occurrence_start"] == "2026-03-09T15:00:00Z"
+        assert changed["location"] == "Room 1"
+        assert changed["id"] == event["id"]
+
+    async def test_moving_without_an_end_keeps_the_length(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client, end="2026-03-02T17:00:00Z")
+        await client.put(self.url(event, "2026-03-09T15:00:00Z"), json={"start": "2026-03-09T10:00:00Z"})
+        moved = (await self.listing(client))[1]
+        assert (moved["start"], moved["end"]) == ("2026-03-09T10:00:00Z", "2026-03-09T12:00:00Z")
+
+    async def test_cancel_and_restore(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        url = self.url(event, "2026-03-09T15:00:00Z")
+        assert (await client.put(url, json={"cancelled": True})).status_code == 200
+        assert [e["start"] for e in await self.listing(client)] == ["2026-03-02T15:00:00Z", "2026-03-16T15:00:00Z"]
+        assert (await client.delete(url)).status_code == 200
+        assert len(await self.listing(client)) == 3
+
+    async def test_reset_a_changed_occurrence(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        url = self.url(event, "2026-03-09T15:00:00Z")
+        await client.put(url, json={"title": "Different"})
+        await client.delete(url)
+        assert {e["title"] for e in await self.listing(client)} == {"Roundtable"}
+
+    async def test_the_series_itself_is_untouched(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        await client.put(self.url(event, "2026-03-09T15:00:00Z"), json={"cancelled": True})
+        fetched = (await (await client.get(f"/api/events/{event['id']}")).get_json())["event"]
+        assert fetched["title"] == "Roundtable"
+        assert fetched["start"] == self.START
+
+    async def test_only_someone_who_can_edit_the_series_may_change_it(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        url = self.url(event, "2026-03-09T15:00:00Z")
+        await login("dave")
+        assert (await client.put(url, json={"cancelled": True})).status_code == 403
+        assert (await client.delete(url)).status_code == 403
+        await login(None)
+        assert (await client.put(url, json={"cancelled": True})).status_code == 401
+
+    async def test_must_be_a_real_occurrence_of_a_repeating_event(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        wrong = await client.put(self.url(event, "2026-03-10T15:00:00Z"), json={"cancelled": True})
+        assert wrong.status_code == 404
+        one_off = await self.series(client, repeat="none")
+        response = await client.put(self.url(one_off, self.START), json={"cancelled": True})
+        assert response.status_code == 400
+
+    async def test_bad_changes_are_rejected(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        url = self.url(event, "2026-03-09T15:00:00Z")
+        for body in (
+            {},
+            {"title": ""},
+            {"url": "ftp://x"},
+            {"cancelled": "yes"},
+            {"start": "2026-03-09T16:00:00Z", "end": "2026-03-09T15:00:00Z"},
+        ):
+            assert (await client.put(url, json=body)).status_code == 400, body
+
+    async def test_a_rename_keeps_the_changes_but_a_new_time_drops_them(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        await client.put(self.url(event, "2026-03-09T15:00:00Z"), json={"cancelled": True})
+        await client.put(f"/api/events/{event['id']}", json={**event, "title": "Renamed"})
+        assert [e["start"] for e in await self.listing(client)] == ["2026-03-02T15:00:00Z", "2026-03-16T15:00:00Z"]
+        await client.put(
+            f"/api/events/{event['id']}", json={**event, "start": "2026-03-02T16:00:00Z", "end": "2026-03-02T17:00:00Z"}
+        )
+        assert len(await self.listing(client)) == 3
+
+    async def test_deleting_the_series_deletes_its_changes(self, client: Any, login: Any, store: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        await client.put(self.url(event, "2026-03-09T15:00:00Z"), json={"cancelled": True})
+        await client.delete(f"/api/events/{event['id']}")
+        assert await store.exceptions_for([event["id"]]) == {}
+
+    async def test_the_feed_carries_the_changes(self, client: Any, login: Any) -> None:
+        await login("alice")
+        event = await self.series(client)
+        await client.put(self.url(event, "2026-03-09T15:00:00Z"), json={"cancelled": True})
+        await client.put(self.url(event, "2026-03-16T15:00:00Z"), json={"title": "Moved one"})
+        response = await client.get(f"/api/events/{event['id']}.ics")
+        text = (await response.get_data()).decode()
+        assert text.count("BEGIN:VEVENT") == 2
+        assert "EXDATE:20260309T150000Z" in text
+        assert "RECURRENCE-ID:20260316T150000Z" in text
+        assert "SUMMARY:Moved one" in text
+
+
+class TestIcsExceptions:
+    def test_cancelled_and_changed_occurrences(self) -> None:
+        event = make_event()
+        cancelled = OccurrenceException(event_id=1, original_start=epoch("2026-03-09T15:00:00"), cancelled=True)
+        changed = OccurrenceException(
+            event_id=1,
+            original_start=epoch("2026-03-16T15:00:00"),
+            title="Special",
+            start=epoch("2026-03-16T17:00:00"),
+            end=epoch("2026-03-16T18:00:00"),
+        )
+        lines = ics.event_lines(event, None, [cancelled, changed])
+        assert lines.count("BEGIN:VEVENT") == 2
+        assert "EXDATE:20260309T150000Z" in lines
+        second = lines[lines.index("END:VEVENT") + 1 :]
+        assert "RECURRENCE-ID:20260316T150000Z" in second
+        assert "SUMMARY:Special" in second
+        assert "DTSTART:20260316T170000Z" in second
+        assert not any(line.startswith("RRULE") for line in second)
+
+    def test_the_recurrence_id_matches_the_series_style(self) -> None:
+        start = epoch("2026-03-23T15:00:00", "Europe/Berlin")
+        event = make_event(start=start, end=start + HOUR, timezone="Europe/Berlin")
+        cancelled = OccurrenceException(
+            event_id=1, original_start=epoch("2026-03-30T15:00:00", "Europe/Berlin"), cancelled=True
+        )
+        assert "EXDATE;TZID=Europe/Berlin:20260330T150000" in ics.event_lines(event, None, [cancelled])
