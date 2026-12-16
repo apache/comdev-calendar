@@ -83,7 +83,7 @@
       {/each}
       {#each columns as day, index (dayKey(day))}
         <div class="allday-cell" class:weekend={isWeekend(day)}>
-          {#each allDayRows[index] as event (event.id)}
+          {#each allDayRows[index] as event (event.key)}
             <EventChip {event} {zone} {onselect} showTime={false} />
           {/each}
         </div>
@@ -107,7 +107,7 @@
             <div class="slot"></div>
           {/each}
 
-          {#each laidOut[index] as placed (placed.event.id)}
+          {#each laidOut[index] as placed (placed.event.key)}
             <button
               type="button"
               class="timed"

@@ -7,8 +7,8 @@
  */
 
 import type { CalendarEvent, Calendars, Category, EventDraft, Visibility } from "./types";
-import { HOUR, startOfDay, toISO } from "./dates";
-import { browserZone } from "./timezone";
+import { HOUR, startOfDay, toDateInput, toISO } from "./dates";
+import { browserZone, toWallInZone } from "./timezone";
 
 /** The default length of a new timed event. */
 export const DEFAULT_LENGTH_MS = HOUR;
@@ -52,23 +52,48 @@ export function newDraft(when: Date, calendars: Calendars | null, timezone?: str
     project: category === "project" ? (calendars?.can_create.project[0] ?? null) : null,
     // New events are entered in the organiser's own timezone by default.
     timezone: timezone ?? browserZone(),
+    repeat: "none",
+    repeat_interval: 1,
+    repeat_until: null,
   };
 }
 
+/** The day a series stops, as a date in the event's own timezone. */
+function untilDate(event: CalendarEvent): string | null {
+  if (!event.repeat_until) return null;
+  const instant = new Date(event.repeat_until);
+  if (event.all_day) {
+    return toDateInput(new Date(instant.getUTCFullYear(), instant.getUTCMonth(), instant.getUTCDate()));
+  }
+  return toDateInput(toWallInZone(instant, event.timezone || "UTC"));
+}
+
+/**
+ * Editing an occurrence edits the whole series, so the draft starts from the
+ * first occurrence's times, not the one that was clicked.
+ */
 export function draftFromEvent(event: CalendarEvent): EventDraft {
   return {
     title: event.title,
     category: event.category,
     visibility: event.visibility,
-    start: event.start,
-    end: event.end,
+    start: event.series_start ?? event.start,
+    end: event.series_end ?? event.end,
     all_day: event.all_day,
     description: event.description,
     location: event.location,
     url: event.url,
     project: event.project,
     timezone: event.timezone || "UTC",
+    repeat: event.repeat,
+    repeat_interval: event.repeat_interval,
+    repeat_until: untilDate(event),
   };
+}
+
+/** A draft of this one occurrence, with its own times rather than the series'. */
+export function draftFromOccurrence(event: CalendarEvent): EventDraft {
+  return { ...draftFromEvent(event), start: event.start, end: event.end, repeat: "none", repeat_until: null };
 }
 
 /** Whether the signed-in user may edit or delete this event. */

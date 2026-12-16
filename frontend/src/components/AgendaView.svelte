@@ -28,7 +28,7 @@
     if (event.all_day) return [];
     return compareZones.map((other) => ({
       key: other,
-      text: `${formatTime(eventStart(event, other))} ${shortZoneLabel(other)}`,
+      text: `${formatTime(eventStart(event, other))} ${shortZoneLabel(other, new Date(event.start))}`,
     }));
   }
 </script>
@@ -45,7 +45,7 @@
         {formatDate(section.date)}
       </h3>
       <ul>
-        {#each section.events as event (event.id)}
+        {#each section.events as event (event.key)}
           <li>
             <button
               type="button"

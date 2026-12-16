@@ -45,6 +45,7 @@ access rules are built on. The frontend is Svelte 5 built with Vite.
 - [Serving from a sub-directory](#serving-from-a-sub-directory)
 - [Embedding the agenda elsewhere](#embedding-the-agenda-elsewhere)
 - [Timezones](#timezones)
+- [Repeating events](#repeating-events)
 - [Importing an iCalendar file](#importing-an-icalendar-file)
 - [The API](#the-api)
 - [API documentation](#api-documentation)
@@ -568,6 +569,86 @@ whichever clock is on display. Offsets for named zones come from
 `Intl.DateTimeFormat`, so daylight saving is handled by the browser's own tz
 data rather than by us.
 
+## Repeating events
+
+An event can repeat every day, week or month, or every few of them, for example
+a roundtable every second Tuesday. Set `repeat` to `daily`, `weekly`,
+`monthly` or `monthly_weekday`, `repeat_interval` to the gap (1 to 99, default 1) and, optionally,
+`repeat_until` to stop. A bare date such as `2026-12-31` ends the series at the
+close of that day in the event's timezone. Without `repeat_until` the series
+has no end.
+
+```json
+{"title": "Community roundtable", "category": "foundation",
+ "start": "2026-03-03T15:00:00", "timezone": "Europe/Berlin",
+ "repeat": "weekly", "repeat_interval": 2, "repeat_until": "2026-12-31"}
+```
+
+How it behaves:
+
+- One row is stored per series. Occurrences are worked out when a window is
+  requested, so nothing is written for dates nobody looks at.
+- `GET /api/events` with both `start` and `end` lists each occurrence in the
+  window as its own entry. Every occurrence has the series' `id`, a unique
+  `key` (`id@start`), and `series_start` and `series_end`, the times of the
+  first occurrence. Without both parameters the series is listed once. A
+  window returns at most 1000 occurrences of any one series.
+- Weekly repeats fall on the weekday of the first occurrence. Monthly repeats
+  fall on the day of the month of the first occurrence, so a series that starts
+  on the 31st skips months with fewer days, as iCalendar's `FREQ=MONTHLY` does.
+- `monthly_weekday` repeats on the same place in the month: a series that
+  starts on the second Tuesday falls on the second Tuesday of every month. A
+  fifth weekday means the last one, so every month has an occurrence. It is
+  exported as `RRULE:FREQ=MONTHLY;BYDAY=2TU` (or `-1TU` for the last).
+- Times keep the clock reading in the event's timezone through daylight-saving
+  changes. A 15:00 Berlin meeting is 15:00 Berlin time in winter and summer,
+  and so a different UTC time. All-day events repeat on whole UTC days.
+- Editing or deleting a repeating event changes the whole series. To change
+  one occurrence, see [below](#changing-one-occurrence).
+- The iCalendar export carries the series as one `VEVENT` with an `RRULE`, and
+  the calendar client expands it. A repeating event in a zone other than UTC is
+  exported with a `TZID` start so the client keeps the clock reading too.
+  `VTIMEZONE` definitions are not included.
+- Importing a file still turns a repeating event into a single occurrence.
+
+### Changing one occurrence
+
+One date in a series can be changed or cancelled without touching the rest.
+The changes are stored apart from the series, keyed by the start time the
+series' rule generated for that date (`occurrence_start` in the event list,
+which does not change when the occurrence is moved).
+
+```shell
+curl -X PUT .../api/events/42/occurrences/1783692000 \
+  -H 'Content-Type: application/json' -H 'X-No-Redirect: 1' -b cookies.txt \
+  -d '{"title": "Roundtable (extended)", "start": "2026-07-14T16:00:00Z"}'
+```
+
+- `PUT` (or `PATCH`) takes any of `title`, `start`, `end`, `description`,
+  `location` and `url`; a field left out stays as the series has it. Moving
+  with `start` alone keeps the length. `{"cancelled": true}` removes the
+  occurrence. Calendar, visibility, project, timezone and the repeat rule belong
+  to the series and cannot differ per occurrence.
+- `DELETE` on the same path puts the occurrence back as the series has it, and
+  restores it if it was cancelled.
+- The listing marks changed occurrences with `"modified": true`. A cancelled one
+  is simply absent.
+- Whoever may edit the series may change its occurrences. The path must name a
+  real occurrence of a repeating event, or the answer is a 404 (400 for an
+  event that does not repeat).
+- Changing the series' start, end, all-day flag, timezone or repeat rule
+  discards all of its occurrence changes, because they are pinned to the times
+  the old schedule generated. Changing only the title, location and so on keeps
+  them. Deleting the series deletes them.
+- An occurrence moved into a window from a date outside it is listed, except
+  when the series itself ended before the window opened.
+- In the iCalendar export a cancelled occurrence is an `EXDATE` and a changed
+  one is a second `VEVENT` with the same `UID` and a `RECURRENCE-ID`.
+- The web UI offers "Edit this event" and "Edit all events" on a repeating
+  event, "Cancel this event" in the single-occurrence form, and "Reset to
+  series" on a changed occurrence. There is no screen for bringing back a
+  cancelled occurrence; use `DELETE` on the path above.
+
 ## Importing an iCalendar file
 
 A logged-in user can upload an `.ics` file and have every event in it added to
@@ -681,7 +762,7 @@ are client-side routes, so the backend answers them with the same SPA shell.
 
 | Parameter               | Meaning                                                        |
 | ----------------------- | -------------------------------------------------------------- |
-| `start`, `end`          | ISO 8601 or epoch seconds; returns events overlapping `[start, end)` |
+| `start`, `end`          | ISO 8601 or epoch seconds; returns events overlapping `[start, end)`, with [repeating events](#repeating-events) expanded when both are given |
 | `category`, `categories`| `personal`, `project` or `foundation`; repeat or comma-separate |
 | `project`, `projects`   | project names; repeat or comma-separate                        |
 | `visibility`            | `public` or `private`                                          |
@@ -829,6 +910,7 @@ backend/
     permissions.py   the access rules, as pure functions
     storage.py       SQLite, including the visibility SQL
     models.py        the Event type and payload validation
+    recurrence.py    expands a repeating event into occurrences
     ics.py           iCalendar output
     icsimport.py     reading an uploaded iCalendar file
     openapi.py       the OpenAPI description, built from the real constants
@@ -1109,8 +1191,9 @@ again.
 
 Worth being clear about, so nobody goes looking:
 
-- No recurring events. Every event is a single occurrence, and a repeating
-  event in an imported file arrives as one.
+- Only simple recurring events: daily, weekly or monthly (by date or by
+  weekday) with an interval. No other rules, and a
+  repeating event in an imported file arrives as one occurrence.
 - No invitations, attendance or reminders. It is a calendar, not a scheduler.
 - No per-event access lists. Access follows the category and visibility, and
   nothing else.

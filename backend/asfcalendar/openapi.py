@@ -27,10 +27,12 @@ from .models import (
     DEFAULT_TIMEZONE,
     MAX_DESCRIPTION_LENGTH,
     MAX_LOCATION_LENGTH,
+    MAX_REPEAT_INTERVAL,
     MAX_TIMEZONE_LENGTH,
     MAX_TITLE_LENGTH,
     MAX_URL_LENGTH,
     PROJECT_RE,
+    REPEATS,
     VISIBILITIES,
     Event,
 )
@@ -62,6 +64,15 @@ UTC days with an exclusive end, the way iCalendar treats a date-only event.
 Who may see and change what is decided by the calendar an event belongs to; the
 project README has the full table.
 """
+
+
+REPEAT_TEXT = (
+    "How often the event repeats: `none`, `daily`, `weekly` (the same weekday), `monthly` (the same "
+    "day of the month; months without that day are skipped) or `monthly_weekday` (the same place in "
+    "the month, such as the second Tuesday; a fifth weekday means the last). The calendar keeps the organiser's "
+    "wall-clock time across daylight-saving changes. `GET /events` with both `start` and `end` lists "
+    "each occurrence in the window as its own entry."
+)
 
 
 def openapi_path(rule: str) -> str:
@@ -138,7 +149,7 @@ def _schemas() -> dict[str, Any]:
         "Event": {
             "type": "object",
             "description": "An event as stored.",
-            "required": [field.name for field in dataclasses.fields(Event)] + ["shortlink_url"],
+            "required": [field.name for field in dataclasses.fields(Event)] + ["shortlink_url", "key"],
             "properties": {
                 "id": {"type": "integer", "readOnly": True, "examples": [42]},
                 "shortlink": {
@@ -204,6 +215,61 @@ def _schemas() -> dict[str, Any]:
                 },
                 "created_at": {**timestamp, "readOnly": True},
                 "updated_at": {**timestamp, "readOnly": True},
+                "key": {
+                    "type": "string",
+                    "readOnly": True,
+                    "description": (
+                        "Unique within a listing. The id for a one-off event, or `id@start` for one "
+                        "occurrence of a repeating event."
+                    ),
+                    "examples": ["42", "42@1783692000"],
+                },
+                "repeat": {"type": "string", "enum": list(REPEATS), "default": "none", "description": REPEAT_TEXT},
+                "repeat_interval": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_REPEAT_INTERVAL,
+                    "default": 1,
+                    "description": "Repeat every this many days, weeks or months.",
+                },
+                "repeat_until": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "description": (
+                        "The last moment an occurrence may start. Null repeats for ever. On the way in, a "
+                        "bare date such as `2026-12-31` means the end of that day in the event's timezone."
+                    ),
+                },
+                "series_start": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "readOnly": True,
+                    "description": (
+                        "On an occurrence listed from a repeating event, when the first occurrence starts "
+                        "(`start` is this occurrence). Null otherwise."
+                    ),
+                },
+                "occurrence_start": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "readOnly": True,
+                    "description": (
+                        "On an occurrence, when the series' rule generated it. This is what names it in "
+                        "`/events/{id}/occurrences/{occurrence_start}`, and it stays put if the occurrence "
+                        "is moved."
+                    ),
+                },
+                "modified": {
+                    "type": "boolean",
+                    "readOnly": True,
+                    "description": "True when somebody has changed this occurrence from the rest of the series.",
+                },
+                "series_end": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "readOnly": True,
+                    "description": "On an occurrence, when the first occurrence ends. Null otherwise.",
+                },
             },
         },
         "EventInput": {
@@ -225,6 +291,32 @@ def _schemas() -> dict[str, Any]:
                 "url": {"type": "string", "maxLength": MAX_URL_LENGTH},
                 "project": {"type": ["string", "null"], "pattern": PROJECT_RE.pattern},
                 "timezone": {"type": "string", "default": DEFAULT_TIMEZONE},
+                "repeat": {"type": "string", "enum": list(REPEATS), "default": "none", "description": REPEAT_TEXT},
+                "repeat_interval": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_REPEAT_INTERVAL,
+                    "default": 1,
+                },
+                "repeat_until": {**timestamp, "description": "Optional. A bare date means the end of that day."},
+            },
+        },
+        "OccurrenceChange": {
+            "type": "object",
+            "description": "What differs about one occurrence from its series. Null means as the series has it.",
+            "properties": {
+                "occurrence_start": {**timestamp, "readOnly": True},
+                "cancelled": {"type": "boolean", "default": False},
+                "title": {"type": ["string", "null"], "minLength": 1, "maxLength": MAX_TITLE_LENGTH},
+                "start": {**timestamp, "type": ["string", "null"]},
+                "end": {
+                    **timestamp,
+                    "type": ["string", "null"],
+                    "description": "Defaults to the series' length after `start`.",
+                },
+                "description": {"type": ["string", "null"], "maxLength": MAX_DESCRIPTION_LENGTH},
+                "location": {"type": ["string", "null"], "maxLength": MAX_LOCATION_LENGTH},
+                "url": {"type": ["string", "null"], "maxLength": MAX_URL_LENGTH},
             },
         },
         "EventEnvelope": {
@@ -376,7 +468,10 @@ def _list_parameters() -> list[dict[str, Any]]:
         {
             "name": "start",
             "in": "query",
-            "description": "Only events overlapping [start, end). ISO 8601 or epoch seconds.",
+            "description": (
+                "Only events overlapping [start, end). ISO 8601 or epoch seconds. With both start and end, "
+                "a repeating event is listed once per occurrence in the window."
+            ),
             "schema": {"type": "string"},
             "example": "2026-07-01T00:00:00Z",
         },
@@ -441,6 +536,18 @@ EVENT_ID = {
     "in": "path",
     "required": True,
     "schema": {"type": "integer"},
+}
+
+OCCURRENCE_START = {
+    "name": "original_start",
+    "in": "path",
+    "required": True,
+    "description": (
+        "Epoch seconds of when the series' rule generated the occurrence: the `occurrence_start` of an "
+        "entry in the event list. It does not change when the occurrence is moved."
+    ),
+    "schema": {"type": "integer"},
+    "example": 1783692000,
 }
 
 TOKEN = {
@@ -603,6 +710,84 @@ def _paths() -> dict[str, Any]:
                     "401": unauthenticated,
                     "403": forbidden,
                     "404": missing,
+                },
+            },
+        },
+        "/api/events/{event_id}/occurrences/{original_start}": {
+            "put": {
+                "tags": ["Events"],
+                "summary": "Change or cancel one occurrence",
+                "description": (
+                    "For a repeating event. Changes one occurrence without touching the series: send any of "
+                    "`title`, `start`, `end`, `description`, `location` and `url`, or `cancelled: true` to "
+                    "remove it. Absent fields stay as the series has them. Needs the same access as "
+                    "editing the event. Editing the series' schedule later discards these changes."
+                ),
+                "parameters": [EVENT_ID, OCCURRENCE_START],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OccurrenceChange"}}},
+                },
+                "responses": {
+                    "200": {
+                        "description": "What is now recorded for the occurrence.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["occurrence"],
+                                    "properties": {"occurrence": {"$ref": "#/components/schemas/OccurrenceChange"}},
+                                }
+                            }
+                        },
+                    },
+                    **write_responses,
+                },
+            },
+            "patch": {
+                "tags": ["Events"],
+                "summary": "Change or cancel one occurrence",
+                "description": "Identical to PUT.",
+                "parameters": [EVENT_ID, OCCURRENCE_START],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OccurrenceChange"}}},
+                },
+                "responses": {
+                    "200": {
+                        "description": "What is now recorded for the occurrence.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["occurrence"],
+                                    "properties": {"occurrence": {"$ref": "#/components/schemas/OccurrenceChange"}},
+                                }
+                            }
+                        },
+                    },
+                    **write_responses,
+                },
+            },
+            "delete": {
+                "tags": ["Events"],
+                "summary": "Reset one occurrence",
+                "description": "Puts the occurrence back as the series has it, and restores it if it was cancelled.",
+                "parameters": [EVENT_ID, OCCURRENCE_START],
+                "responses": {
+                    "200": {
+                        "description": "Reset.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["reset"],
+                                    "properties": {"reset": {"type": "integer"}},
+                                }
+                            }
+                        },
+                    },
+                    **write_responses,
                 },
             },
         },

@@ -109,7 +109,7 @@
       <section>
         <h2>{dayHeading(section.date)}</h2>
         <ul>
-          {#each section.events as event (event.id)}
+          {#each section.events as event (event.key)}
             <li style="--hue: {eventHue(event)}">
               <a href={event.shortlink_url} target="_blank" rel="noopener noreferrer">
                 <span class="when">{when(event)}</span>

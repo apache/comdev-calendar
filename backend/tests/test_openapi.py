@@ -192,7 +192,19 @@ class TestItMatchesTheRealApi:
         read_only = {name for name, schema in schemas["Event"]["properties"].items() if schema.get("readOnly")}
         assert read_only & set(schemas["EventInput"]["properties"]) == set()
         # The fields the API refuses to take from a client really are these.
-        assert read_only == {"id", "shortlink", "shortlink_url", "owner", "created_at", "updated_at"}
+        assert read_only == {
+            "id",
+            "key",
+            "shortlink",
+            "shortlink_url",
+            "owner",
+            "created_at",
+            "updated_at",
+            "series_start",
+            "series_end",
+            "occurrence_start",
+            "modified",
+        }
 
 
 class TestItTracksTheConstants:

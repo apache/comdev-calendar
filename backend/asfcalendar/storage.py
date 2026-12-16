@@ -16,7 +16,7 @@ from typing import Any
 import aiosqlite
 
 from . import shortlink
-from .models import Event, EventInput
+from .models import Event, EventInput, OccurrenceException
 from .permissions import SessionLike, committees_of, is_member, uid_of
 
 SCHEMA = """
@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS events (
     url         TEXT    NOT NULL DEFAULT '',
     project     TEXT,
     timezone    TEXT    NOT NULL DEFAULT 'UTC',
+    repeat          TEXT    NOT NULL DEFAULT 'none',
+    repeat_interval INTEGER NOT NULL DEFAULT 1,
+    repeat_until    INTEGER,
     owner       TEXT    NOT NULL,
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
@@ -41,11 +44,29 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_range_idx ON events (starts_at, ends_at);
 CREATE INDEX IF NOT EXISTS events_scope_idx ON events (category, visibility, project);
 CREATE INDEX IF NOT EXISTS events_owner_idx ON events (owner);
+
+-- Changes to single occurrences of a repeating event. A NULL column means
+-- "as the series has it".
+CREATE TABLE IF NOT EXISTS event_exceptions (
+    event_id       INTEGER NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+    original_start INTEGER NOT NULL,
+    cancelled      INTEGER NOT NULL DEFAULT 0,
+    title          TEXT,
+    starts_at      INTEGER,
+    ends_at        INTEGER,
+    description    TEXT,
+    location       TEXT,
+    url            TEXT,
+    PRIMARY KEY (event_id, original_start)
+);
 """
 
 # Columns added after the initial schema, applied by Storage._migrate().
 ADDED_COLUMNS: list[tuple[str, str]] = [
     ("timezone", "timezone TEXT NOT NULL DEFAULT 'UTC'"),
+    ("repeat", "repeat TEXT NOT NULL DEFAULT 'none'"),
+    ("repeat_interval", "repeat_interval INTEGER NOT NULL DEFAULT 1"),
+    ("repeat_until", "repeat_until INTEGER"),
 ]
 
 MAX_LIMIT = 2000
@@ -78,6 +99,9 @@ def _row_to_event(row: aiosqlite.Row) -> Event:
         owner=str(row["owner"]),
         created_at=int(row["created_at"]),
         updated_at=int(row["updated_at"]),
+        repeat=row["repeat"],
+        repeat_interval=int(row["repeat_interval"]),
+        repeat_until=None if row["repeat_until"] is None else int(row["repeat_until"]),
     )
 
 
@@ -178,8 +202,9 @@ class Storage:
                     """
                     INSERT INTO events (shortlink, title, category, visibility, starts_at, ends_at,
                                         all_day, description, location, url, project, timezone,
+                                        repeat, repeat_interval, repeat_until,
                                         owner, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         token,
@@ -194,6 +219,9 @@ class Storage:
                         data.url,
                         data.project,
                         data.timezone,
+                        data.repeat,
+                        data.repeat_interval,
+                        data.repeat_until,
                         owner,
                         stamp,
                         stamp,
@@ -253,7 +281,8 @@ class Storage:
             """
             UPDATE events
                SET title = ?, category = ?, visibility = ?, starts_at = ?, ends_at = ?, all_day = ?,
-                   description = ?, location = ?, url = ?, project = ?, timezone = ?, updated_at = ?
+                   description = ?, location = ?, url = ?, project = ?, timezone = ?,
+                   repeat = ?, repeat_interval = ?, repeat_until = ?, updated_at = ?
              WHERE id = ?
             """,
             (
@@ -268,6 +297,9 @@ class Storage:
                 data.url,
                 data.project,
                 data.timezone,
+                data.repeat,
+                data.repeat_interval,
+                data.repeat_until,
                 stamp,
                 event_id,
             ),
@@ -276,6 +308,63 @@ class Storage:
         if cursor.rowcount == 0:
             return None
         return await self.get(event_id)
+
+    async def exceptions_for(self, event_ids: Iterable[int]) -> dict[int, dict[int, OccurrenceException]]:
+        """The changed occurrences of the given events, by event and original start."""
+        ids = sorted(set(event_ids))
+        found: dict[int, dict[int, OccurrenceException]] = {}
+        if not ids:
+            return found
+        sql = f"SELECT * FROM event_exceptions WHERE event_id IN ({', '.join('?' for _ in ids)})"
+        async with self.db.execute(sql, ids) as cursor:
+            rows = await cursor.fetchall()
+        for row in rows:
+            change = OccurrenceException(
+                event_id=int(row["event_id"]),
+                original_start=int(row["original_start"]),
+                cancelled=bool(row["cancelled"]),
+                title=row["title"],
+                start=row["starts_at"],
+                end=row["ends_at"],
+                description=row["description"],
+                location=row["location"],
+                url=row["url"],
+            )
+            found.setdefault(change.event_id, {})[change.original_start] = change
+        return found
+
+    async def set_exception(self, change: OccurrenceException) -> None:
+        """Records (replacing any earlier record of) a change to one occurrence."""
+        await self.db.execute(
+            """
+            INSERT OR REPLACE INTO event_exceptions
+                (event_id, original_start, cancelled, title, starts_at, ends_at, description, location, url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                change.event_id,
+                change.original_start,
+                int(change.cancelled),
+                change.title,
+                change.start,
+                change.end,
+                change.description,
+                change.location,
+                change.url,
+            ),
+        )
+        await self.db.commit()
+
+    async def clear_exception(self, event_id: int, original_start: int) -> bool:
+        cursor = await self.db.execute(
+            "DELETE FROM event_exceptions WHERE event_id = ? AND original_start = ?", (event_id, original_start)
+        )
+        await self.db.commit()
+        return bool(cursor.rowcount)
+
+    async def clear_exceptions(self, event_id: int) -> None:
+        await self.db.execute("DELETE FROM event_exceptions WHERE event_id = ?", (event_id,))
+        await self.db.commit()
 
     async def delete(self, event_id: int) -> bool:
         cursor = await self.db.execute("DELETE FROM events WHERE id = ?", (event_id,))
@@ -300,14 +389,17 @@ class Storage:
         """Lists events the session may see, narrowed by the given filters.
 
         ``start``/``end`` select events that overlap the half-open window
-        [start, end), which is what a calendar grid wants.
+        [start, end), which is what a calendar grid wants. A repeating event
+        matches when any of its occurrences might: it must have begun before the
+        window closes and not have been cut off before the window opens. The
+        caller works out which occurrences actually fall inside.
         """
         where, params = visibility_sql(session)
         clauses = [where]
 
         if start is not None:
-            clauses.append("ends_at > ?")
-            params.append(int(start))
+            clauses.append("(ends_at > ? OR (repeat != 'none' AND (repeat_until IS NULL OR repeat_until >= ?)))")
+            params.extend([int(start), int(start)])
         if end is not None:
             clauses.append("starts_at < ?")
             params.append(int(end))

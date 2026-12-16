@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { CalendarEvent, Calendars, EventDraft, Filters, SessionInfo, ViewName } from "./lib/types";
+  import type { CalendarEvent, Calendars, EventDraft, Filters, Scope, SessionInfo, ViewName } from "./lib/types";
   import { VIEWS } from "./lib/types";
   import { api, ApiError } from "./lib/api";
   import { rangeForView, startOfDay, step } from "./lib/dates";
   import { applyFilters, defaultFilters, projectsInPlay, sortEvents } from "./lib/filters";
-  import { canCreateAnything, canEdit, draftFromEvent, newDraft } from "./lib/drafts";
+  import { canCreateAnything, canEdit, draftFromEvent, draftFromOccurrence, newDraft } from "./lib/drafts";
   import type { DisplayZone } from "./lib/timezone";
   import {
     LOCAL,
@@ -111,6 +111,7 @@
 
   let selected = $state<CalendarEvent | null>(null);
   let draft = $state<EventDraft | null>(null);
+  let draftScope = $state<Scope>("series");
   let importing = $state(false);
 
   let range = $derived(rangeForView(view, cursor));
@@ -259,6 +260,7 @@
     helpOpen = false;
     docsOpen = false;
     // The form is filled in from the wall clock the user is looking at.
+    draftScope = "series";
     draft = newDraft(fromWall(when, zone), calendars);
   }
 
@@ -279,19 +281,35 @@
     loadError = count === 0 ? "Nothing was imported." : null;
   }
 
-  function startEdit() {
-    if (selected) draft = draftFromEvent(selected);
+  function startEdit(scope: Scope = "series") {
+    if (!selected) return;
+    draftScope = scope;
+    draft = scope === "occurrence" ? draftFromOccurrence(selected) : draftFromEvent(selected);
   }
 
-  async function save(next: EventDraft) {
+  /** After a change to one occurrence: reload, and show the occurrence again if it is still in view. */
+  async function reloadAndReselect(key: string | null) {
+    await loadEvents(fromWall(range.start, zone), fromWall(range.end, zone));
+    selected = key ? (events.find((event) => event.key === key) ?? null) : null;
+    if (!selected) closeDialog();
+  }
+
+  async function saveOccurrence(next: EventDraft) {
+    if (!selected) return;
+    const target = selected;
     saving = true;
     dialogError = null;
     try {
-      const saved = selected ? await api.update(selected.id, next) : await api.create(next);
-      events = [...events.filter((event) => event.id !== saved.id), saved];
-      selected = saved;
+      await api.changeOccurrence(target, {
+        title: next.title,
+        start: next.start,
+        end: next.end,
+        description: next.description,
+        location: next.location,
+        url: next.url,
+      });
       draft = null;
-      pushShortlink(saved);
+      await reloadAndReselect(target.key);
     } catch (error) {
       dialogError = error instanceof ApiError ? error.message : String(error);
     } finally {
@@ -299,8 +317,60 @@
     }
   }
 
-  async function remove() {
+  async function resetOccurrence() {
     if (!selected) return;
+    const target = selected;
+    saving = true;
+    dialogError = null;
+    try {
+      await api.resetOccurrence(target);
+      await reloadAndReselect(target.key);
+    } catch (error) {
+      dialogError = error instanceof ApiError ? error.message : String(error);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function cancelOccurrence() {
+    if (!selected) return;
+    if (!globalThis.confirm?.(`Cancel this occurrence of "${selected.title}"? The rest of the series stays.`)) return;
+    const target = selected;
+    saving = true;
+    dialogError = null;
+    try {
+      await api.changeOccurrence(target, { cancelled: true });
+      draft = null;
+      await reloadAndReselect(null);
+    } catch (error) {
+      dialogError = error instanceof ApiError ? error.message : String(error);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function save(next: EventDraft) {
+    if (draftScope === "occurrence" && selected) return saveOccurrence(next);
+    saving = true;
+    dialogError = null;
+    try {
+      const saved = selected ? await api.update(selected.id, next) : await api.create(next);
+      selected = saved;
+      draft = null;
+      pushShortlink(saved);
+      // A repeating event shows up many times, so reload the window rather
+      // than splicing the saved event in.
+      await loadEvents(fromWall(range.start, zone), fromWall(range.end, zone));
+    } catch (error) {
+      dialogError = error instanceof ApiError ? error.message : String(error);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function remove(scope: Scope = "series") {
+    if (!selected) return;
+    if (scope === "occurrence") return cancelOccurrence();
     if (!globalThis.confirm?.(`Delete "${selected.title}"? This cannot be undone.`)) return;
     saving = true;
     dialogError = null;
@@ -460,9 +530,11 @@
     {zone}
     {compareZones}
     onclose={closeDialog}
+    scope={draftScope}
     onedit={startEdit}
     onsave={save}
     ondelete={remove}
+    onreset={resetOccurrence}
   />
 {/if}
 

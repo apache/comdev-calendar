@@ -233,6 +233,18 @@
           single date; a conference is a range.
         </li>
         <li>
+          <strong>Repeats</strong> makes the event happen every day, week or month, or every few of
+          them, until a date you choose or for ever. A weekly event falls on the same weekday, and a
+          monthly one on the same day of the month, so a monthly event on the 31st skips months with
+          30 days. "Monthly, on the second Tuesday" (or whichever place the start date has) keeps the
+          weekday instead; a fifth weekday means the last one. The time stays the same on the clock in the event's timezone through daylight
+          saving changes. Open one date of a repeating event and choose <strong>Edit this event</strong> to
+          change only that date (its title, time, place or description), or <strong>Cancel this
+          event</strong> in that form to drop it. <strong>Reset to series</strong> undoes a change.
+          <strong>Edit all events</strong> changes the whole series, and moving the series to a new
+          time or repeat rule discards the changes to single dates.
+        </li>
+        <li>
           <strong>Visibility</strong> is public or private. Private means the project committee for
           project events, and foundation members for foundation events. Personal events are always
           private, so there is no choice to make.
@@ -265,7 +277,7 @@
           project and others do not.
         </li>
         <li>
-          Repeating events come in as a single occurrence, since the calendar has no recurrence.
+          Repeating events come in as a single occurrence; the importer does not read repeat rules yet.
           Cancelled entries, and ones with no start time, are skipped and counted for you.
         </li>
       </ul>

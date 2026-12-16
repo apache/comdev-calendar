@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { CalendarEvent, Calendars, Category, EventDraft, Visibility } from "../lib/types";
+  import type { CalendarEvent, Calendars, Category, EventDraft, Repeat, Scope, Visibility } from "../lib/types";
   import { formatDate, formatTime, fromDayKey, toDateInput, toISO, toLocalInput } from "../lib/dates";
-  import { calendarLabel, categoryLabel, eventEnd, eventHue, eventStart } from "../lib/events";
+  import { calendarLabel, categoryLabel, eventEnd, eventHue, eventStart, repeatLabel, weekdayPlace } from "../lib/events";
   import type { DisplayZone } from "../lib/timezone";
   import {
     describeDisplayZone,
@@ -27,10 +27,13 @@
     zone?: DisplayZone;
     /** Extra clocks the viewer has asked to see alongside. */
     compareZones?: DisplayZone[];
+    /** What the open form changes: the whole series, or just this occurrence. */
+    scope?: Scope;
     onclose: () => void;
-    onedit: () => void;
+    onedit: (scope: Scope) => void;
     onsave: (draft: EventDraft) => void;
-    ondelete: () => void;
+    ondelete: (scope: Scope) => void;
+    onreset?: () => void;
   }
 
   let {
@@ -42,13 +45,18 @@
     editable,
     zone = "local",
     compareZones = [],
+    scope = "series",
     onclose,
     onedit,
     onsave,
     ondelete,
+    onreset = () => {},
   }: Props = $props();
 
   const ZONES = zoneList();
+
+  /** An occurrence of a repeating event, which can be changed on its own. */
+  let isOccurrence = $derived(event !== null && event.repeat !== "none" && event.occurrence_start !== null);
 
   /** A local, editable copy so typing does not mutate the parent's state. */
   let form = $state<EventDraft | null>(null);
@@ -107,6 +115,19 @@
 
   function keydown(keyEvent: KeyboardEvent) {
     if (keyEvent.key === "Escape") onclose();
+  }
+
+  /** "second Tuesday", worked out from the start time the form currently holds. */
+  let monthlyPlace = $derived.by((): string => {
+    if (!form) return "same weekday";
+    const day = form.all_day
+      ? new Date(new Date(form.start).getUTCFullYear(), new Date(form.start).getUTCMonth(), new Date(form.start).getUTCDate())
+      : toWallInZone(new Date(form.start), form.timezone);
+    return weekdayPlace(day);
+  });
+
+  function repeatUnit(repeat: Repeat): string {
+    return { none: "", daily: "day", weekly: "week", monthly: "month", monthly_weekday: "month" }[repeat];
   }
 
   function copyShortlink() {
@@ -250,13 +271,17 @@
 
     {#if form}
       <form onsubmit={submit}>
-        <h2>{event ? "Edit event" : "New event"}</h2>
+        <h2>{event ? (scope === "occurrence" ? "Edit this event" : "Edit event") : "New event"}</h2>
+        {#if scope === "occurrence"}
+          <p class="muted">Only this date changes. The rest of the series stays as it is.</p>
+        {/if}
 
         <label class="row">
           <span>Title</span>
           <input bind:value={form.title} required maxlength="200" placeholder="What is happening?" />
         </label>
 
+        {#if scope === "series"}
         <div class="pair">
           <label class="row">
             <span>Calendar</span>
@@ -317,6 +342,8 @@
           </label>
         {/if}
 
+        {/if}
+
         <div class="pair">
           <label class="row">
             <span>Starts</span>
@@ -357,6 +384,42 @@
           </label>
         </div>
 
+        {#if scope === "series"}
+        <div class="pair">
+          <label class="row">
+            <span>Repeats</span>
+            <select bind:value={form.repeat}>
+              <option value="none">Does not repeat</option>
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+              <option value="monthly">Monthly, on the same date</option>
+              <option value="monthly_weekday">Monthly, on the {monthlyPlace}</option>
+            </select>
+          </label>
+
+          {#if form.repeat !== "none"}
+            <label class="row">
+              <span>Every</span>
+              <input
+                type="number"
+                min="1"
+                max="99"
+                bind:value={form.repeat_interval}
+                required
+                aria-label="Repeat every this many {repeatUnit(form.repeat)}s"
+              />
+              <small class="hint muted">{repeatUnit(form.repeat)}(s)</small>
+            </label>
+
+            <label class="row">
+              <span>Until</span>
+              <input type="date" bind:value={form.repeat_until} />
+              <small class="hint muted">Leave empty to repeat for ever.</small>
+            </label>
+          {/if}
+        </div>
+        {/if}
+
         <label class="row">
           <span>Location</span>
           <input bind:value={form.location} maxlength="300" placeholder="Room, city or a meeting link" />
@@ -374,7 +437,9 @@
 
         <footer>
           {#if event}
-            <button type="button" class="btn danger" onclick={ondelete} disabled={saving}>Delete</button>
+            <button type="button" class="btn danger" onclick={() => ondelete(scope)} disabled={saving}>
+              {scope === "occurrence" ? "Cancel this event" : isOccurrence ? "Delete all events" : "Delete"}
+            </button>
           {/if}
           <span class="spacer"></span>
           <button type="button" class="btn" onclick={onclose} disabled={saving}>Cancel</button>
@@ -395,6 +460,10 @@
           {whenLabel(event)}
           <span class="zonehint muted">{event.all_day ? "" : describeDisplayZone(zone)}</span>
         </p>
+
+        {#if event.repeat !== "none"}
+          <p class="repeats">{repeatLabel(event)}</p>
+        {/if}
 
         {#if otherReadings.length > 0}
           <ul class="clocks">
@@ -430,8 +499,14 @@
         <footer>
           <a class="btn" href={api.icsUrl(event.id)}>Download .ics</a>
           <span class="spacer"></span>
-          {#if editable}
-            <button type="button" class="btn" onclick={onedit}>Edit</button>
+          {#if editable && isOccurrence}
+            {#if event?.modified}
+              <button type="button" class="btn" onclick={onreset}>Reset to series</button>
+            {/if}
+            <button type="button" class="btn" onclick={() => onedit("occurrence")}>Edit this event</button>
+            <button type="button" class="btn" onclick={() => onedit("series")}>Edit all events</button>
+          {:else if editable}
+            <button type="button" class="btn" onclick={() => onedit("series")}>Edit</button>
           {/if}
           <button type="button" class="btn primary" onclick={onclose}>Close</button>
         </footer>

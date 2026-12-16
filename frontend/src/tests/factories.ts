@@ -25,6 +25,14 @@ export function makeEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent
     owner: "alice",
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
+    key: String(id),
+    repeat: "none",
+    repeat_interval: 1,
+    repeat_until: null,
+    series_start: null,
+    series_end: null,
+    occurrence_start: null,
+    modified: false,
     ...overrides,
   };
 }

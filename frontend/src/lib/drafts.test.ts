@@ -6,6 +6,7 @@ import {
   canEdit,
   defaultCategory,
   draftFromEvent,
+  draftFromOccurrence,
   newDraft,
 } from "./drafts";
 
@@ -85,6 +86,9 @@ describe("draftFromEvent", () => {
       url: "",
       project: "httpd",
       timezone: "UTC",
+      repeat: "none",
+      repeat_interval: 1,
+      repeat_until: null,
     });
     expect(draft).not.toHaveProperty("id");
     expect(draft).not.toHaveProperty("owner");
@@ -160,5 +164,46 @@ describe("allowedVisibilities", () => {
       can_create: { personal: true, project: [], project_private: [], foundation: true },
     });
     expect(allowedVisibilities("foundation", member)).toEqual(["public", "private"]);
+  });
+});
+
+describe("repeating events", () => {
+  it("a new draft does not repeat", () => {
+    const draft = newDraft(new Date(2026, 2, 10, 14, 0), makeCalendars());
+    expect([draft.repeat, draft.repeat_interval, draft.repeat_until]).toEqual(["none", 1, null]);
+  });
+
+  it("editing an occurrence edits the series, from its first occurrence", () => {
+    const event = makeEvent({
+      repeat: "weekly",
+      repeat_interval: 2,
+      repeat_until: "2026-12-31T23:59:59Z",
+      start: "2026-03-24T09:00:00Z",
+      end: "2026-03-24T10:00:00Z",
+      series_start: "2026-03-10T09:00:00Z",
+      series_end: "2026-03-10T10:00:00Z",
+    });
+    const draft = draftFromEvent(event);
+    expect(draft.start).toBe("2026-03-10T09:00:00Z");
+    expect(draft.end).toBe("2026-03-10T10:00:00Z");
+    expect(draft.repeat).toBe("weekly");
+    expect(draft.repeat_interval).toBe(2);
+    expect(draft.repeat_until).toBe("2026-12-31");
+  });
+});
+
+describe("draftFromOccurrence", () => {
+  it("keeps the occurrence's own times and drops the repeat rule", () => {
+    const event = makeEvent({
+      repeat: "weekly",
+      start: "2026-03-24T09:00:00Z",
+      end: "2026-03-24T10:00:00Z",
+      series_start: "2026-03-10T09:00:00Z",
+      series_end: "2026-03-10T10:00:00Z",
+    });
+    const draft = draftFromOccurrence(event);
+    expect(draft.start).toBe("2026-03-24T09:00:00Z");
+    expect(draft.end).toBe("2026-03-24T10:00:00Z");
+    expect(draft.repeat).toBe("none");
   });
 });
